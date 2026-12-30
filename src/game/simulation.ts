@@ -4,23 +4,22 @@ import {
   COUNTDOWN_SECONDS,
   DEFAULT_COURSE_SEED,
   DEFAULT_SPEED_LEVEL,
+  DEFAULT_VEHICLE_ID,
   FINISH_COAST_DISTANCE,
   GO_BANNER_DURATION,
   INPUT_BUFFER_WINDOW,
   INVULN_DURATION,
   LANE_COLLISION_THRESHOLD,
-  LANE_LERP_RATE,
   MAX_SPEED_LEVEL,
   MIN_SPEED_LEVEL,
   PIXELS_PER_METER,
-  PLAYER_ACCEL,
   PLAYER_STUN_SPEED,
   PUSH_ACTIVE_DURATION,
   PUSH_REACH,
   PUSH_RECOVERY_DURATION,
-  RUNNER_HIT_HALF_WIDTH,
-  SPEED_LEVEL_VALUES,
   STUN_DURATION,
+  VEHICLE_HIT_HALF_WIDTH,
+  VEHICLE_SPECS,
 } from './config';
 import { generateCourse } from './course';
 import type {
@@ -32,6 +31,7 @@ import type {
   PlayerState,
   RaceEvent,
   SpeedLevel,
+  VehicleId,
 } from './types';
 
 function clampLane(value: number): LaneIndex {
@@ -68,6 +68,7 @@ function lerpVisualLane(player: PlayerState, dt: number, rate: number): void {
 export class RaceSimulation {
   phase: GamePhase = 'title';
   course: CourseDefinition;
+  selectedVehicleId: VehicleId;
   countdownTimer = 0;
   goBannerTimer = 0;
   elapsedSec = 0;
@@ -84,8 +85,13 @@ export class RaceSimulation {
   private nextObstacleIdx = 0;
   private pendingEvents: RaceEvent[] = [];
 
-  constructor(bestTimeSec: number | null, initialSeed = DEFAULT_COURSE_SEED) {
+  constructor(
+    bestTimeSec: number | null,
+    initialVehicleId: VehicleId = DEFAULT_VEHICLE_ID,
+    initialSeed = DEFAULT_COURSE_SEED
+  ) {
     this.bestTimeSec = bestTimeSec;
+    this.selectedVehicleId = initialVehicleId;
     this.seed = initialSeed >>> 0;
     this.course = generateCourse(this.seed);
     this.resetRaceState();
@@ -103,13 +109,23 @@ export class RaceSimulation {
     return this.clearedObstacleIds.has(obstacleId);
   }
 
+  selectVehicle(vehicleId: VehicleId): void {
+    if (this.phase !== 'title') return;
+    if (this.selectedVehicleId === vehicleId) return;
+    this.selectedVehicleId = vehicleId;
+    this.player.vehicleId = vehicleId;
+    this.player.speed = VEHICLE_SPECS[vehicleId].speedLevels[this.player.speedLevel];
+  }
+
   private resetRaceState(): void {
+    const spec = VEHICLE_SPECS[this.selectedVehicleId];
     this.player = {
+      vehicleId: this.selectedVehicleId,
       lane: 1,
       visualLane: 1,
       distance: 0,
       speedLevel: DEFAULT_SPEED_LEVEL,
-      speed: SPEED_LEVEL_VALUES[DEFAULT_SPEED_LEVEL],
+      speed: spec.speedLevels[DEFAULT_SPEED_LEVEL],
       action: 'run',
       actionTimer: 0,
       pushProgress: 0,
@@ -171,7 +187,7 @@ export class RaceSimulation {
       if (nextLevel !== this.player.speedLevel) {
         this.player.speedLevel = nextLevel;
         if (this.phase === 'countdown') {
-          this.player.speed = SPEED_LEVEL_VALUES[nextLevel];
+          this.player.speed = VEHICLE_SPECS[this.player.vehicleId].speedLevels[nextLevel];
         }
         this.pendingEvents.push({
           type: 'speedChange',
@@ -252,15 +268,16 @@ export class RaceSimulation {
   }
 
   private stepFinishCoast(dt: number): void {
+    const spec = VEHICLE_SPECS[this.player.vehicleId];
     const maxCoast = this.course.lengthPixels + FINISH_COAST_DISTANCE;
     if (this.player.distance < maxCoast) {
-      this.player.speed = approach(this.player.speed, 160, 260 * dt);
+      this.player.speed = approach(this.player.speed, 160, 460 * dt);
       this.player.distance = Math.min(maxCoast, this.player.distance + this.player.speed * dt);
     } else {
       this.player.speed = 0;
     }
     this.updatePlayerAction(dt);
-    lerpVisualLane(this.player, dt, LANE_LERP_RATE);
+    lerpVisualLane(this.player, dt, spec.laneLerpRate);
   }
 
   private updatePlayerAction(dt: number): void {
@@ -287,6 +304,7 @@ export class RaceSimulation {
 
   private updatePlayer(dt: number): void {
     const p = this.player;
+    const spec = VEHICLE_SPECS[p.vehicleId];
 
     if (p.stunTimer > 0) p.stunTimer = Math.max(0, p.stunTimer - dt);
     if (p.invulnTimer > 0) p.invulnTimer = Math.max(0, p.invulnTimer - dt);
@@ -302,7 +320,7 @@ export class RaceSimulation {
       if (p.bufferTimer === 0) p.bufferedPush = false;
     }
 
-    const gearSpeed = SPEED_LEVEL_VALUES[p.speedLevel];
+    const gearSpeed = spec.speedLevels[p.speedLevel];
     let targetSpeed = gearSpeed;
     if (p.stunTimer > 0) {
       targetSpeed = Math.min(PLAYER_STUN_SPEED, gearSpeed);
@@ -310,10 +328,10 @@ export class RaceSimulation {
       targetSpeed = gearSpeed + BOOST_SPEED_BONUS;
     }
 
-    const accelRate = p.boostTimer > 0 ? PLAYER_ACCEL * 2.0 : PLAYER_ACCEL;
+    const accelRate = p.boostTimer > 0 ? spec.accel * 2.0 : spec.accel;
     p.speed = approach(p.speed, targetSpeed, accelRate * dt);
     p.distance += p.speed * dt;
-    lerpVisualLane(p, dt, LANE_LERP_RATE);
+    lerpVisualLane(p, dt, spec.laneLerpRate);
 
     if (!p.finished && p.distance >= this.course.lengthPixels) {
       p.finished = true;
@@ -363,8 +381,8 @@ export class RaceSimulation {
         !this.clearedObstacleIds.has(obs.id) &&
         !this.triggeredObstacleIds.has(obs.id)
       ) {
-        const pushMin = -(halfObs + RUNNER_HIT_HALF_WIDTH);
-        const pushMax = halfObs + RUNNER_HIT_HALF_WIDTH + PUSH_REACH;
+        const pushMin = -(halfObs + VEHICLE_HIT_HALF_WIDTH);
+        const pushMax = halfObs + VEHICLE_HIT_HALF_WIDTH + PUSH_REACH;
         if (relDist >= pushMin && relDist <= pushMax) {
           this.clearedObstacleIds.add(obs.id);
           p.combo += 1;
@@ -381,7 +399,7 @@ export class RaceSimulation {
         }
       }
 
-      if (Math.abs(relDist) > halfObs + RUNNER_HIT_HALF_WIDTH) continue;
+      if (Math.abs(relDist) > halfObs + VEHICLE_HIT_HALF_WIDTH) continue;
 
       if (obs.kind === 'boost') {
         if (!this.triggeredObstacleIds.has(obs.id)) {
@@ -407,7 +425,7 @@ export class RaceSimulation {
         p.stunTimer = STUN_DURATION;
         p.invulnTimer = INVULN_DURATION;
         p.boostTimer = 0;
-        // 高速度帯・ブースト中でも確実に衝突ショックが効くよう即時減速
+        // 高速度帯・ブースト中でも確実に衝突ショックが効くよう即時減速（LV1の超低速機体は加速させない）
         p.speed = Math.min(p.speed, PLAYER_STUN_SPEED);
         this.pendingEvents.push({
           type: 'obstacleHit',
@@ -435,6 +453,7 @@ export class RaceSimulation {
     );
     return {
       phase: this.phase,
+      vehicleId: this.player.vehicleId,
       countdownValue: Math.max(0, Math.ceil(this.countdownTimer)),
       showGoBanner: this.phase === 'racing' && this.goBannerTimer > 0,
       elapsedSec: this.player.finishTime ?? this.elapsedSec,

@@ -8,7 +8,6 @@ import {
   LANE_COUNT,
   LANE_HEIGHT,
   MAX_FRAME_DELTA,
-  MAX_SPEED_LEVEL,
   PIXELS_PER_METER,
   PLAYER_SCREEN_X,
   THEME_COLORS,
@@ -16,7 +15,7 @@ import {
   TRACK_TOP_Y,
 } from './config';
 import type { RaceSimulation } from './simulation';
-import type { HudSnapshot, ObstacleDefinition, PlayerAction, RaceEvent } from './types';
+import type { HudSnapshot, ObstacleDefinition, PlayerAction, RaceEvent, VehicleId } from './types';
 
 interface FloatingTextSlot {
   text: Phaser.GameObjects.Text;
@@ -46,8 +45,7 @@ const MAX_PARTICLES = 96;
 const FLOATING_TEXT_POOL_SIZE = 8;
 
 /**
- * 固定X座標の自機を中心に背景・障害物をスクロール描画するPhaser 3シーン。
- * 静的レイヤーは初回のみテクスチャ化し、パーティクルとテキストを固定プールで再利用してモバイル負荷を抑える。
+ * 固定X座標の自機（選択した3機体）を中心に背景・障害物をスクロール描画するPhaser 3シーン。
  */
 export class RaceScene extends Phaser.Scene {
   private readonly sim: RaceSimulation;
@@ -104,10 +102,8 @@ export class RaceScene extends Phaser.Scene {
       .setOrigin(0, 0)
       .setDepth(0);
 
-    // 遠景・近景の山/丘はトラックより奥（depth 1）に描く
     this.skyScrollGraphics = this.add.graphics().setDepth(1);
 
-    // 芝生帯・3レーン路面・エッジライン（depth 2）で丘の下端を自然に覆う
     this.add
       .image(-SHAKE_MARGIN, TRACK_TOP_Y - 26, STATIC_TRACK_KEY)
       .setOrigin(0, 0)
@@ -150,7 +146,6 @@ export class RaceScene extends Phaser.Scene {
   }
 
   override update(_time: number, deltaMs: number): void {
-    // タイトル画面・リザルト静止時は再描画とHUD更新を止めてバッテリー消費を抑える
     if (this.isSceneSettled()) {
       if (!this.idleRendered) {
         this.renderFrame();
@@ -179,6 +174,16 @@ export class RaceScene extends Phaser.Scene {
       this.hudEmitTimer = 0;
       this.onHudUpdate(this.sim.getHudSnapshot());
     }
+  }
+
+  /** タイトル画面での機体選択変更時に背景プレビューを即時更新する */
+  refreshPreview(): void {
+    this.idleRendered = false;
+    if (this.skyScrollGraphics && this.trackScrollGraphics && this.worldGraphics) {
+      this.renderFrame();
+      this.idleRendered = true;
+    }
+    this.onHudUpdate(this.sim.getHudSnapshot());
   }
 
   resetVisualState(): void {
@@ -307,21 +312,25 @@ export class RaceScene extends Phaser.Scene {
           this.shakeIntensity = 9;
         }
         const y = LANE_CENTERS_Y[ev.lane];
-        this.spawnBurst(PLAYER_SCREEN_X + 18, y - 10, 0xf87171, 14, -90);
+        this.spawnBurst(PLAYER_SCREEN_X + 24, y - 10, 0xf87171, 14, -90);
         this.spawnFloatingText(PLAYER_SCREEN_X, y - 72, 'HIT!', '#fca5a5');
       } else if (ev.type === 'obstacleClear') {
         const y = LANE_CENTERS_Y[ev.lane];
-        this.spawnBurst(PLAYER_SCREEN_X + 36, y - 18, THEME_COLORS.barrier, 12, 220);
+        this.spawnBurst(PLAYER_SCREEN_X + 44, y - 14, THEME_COLORS.barrier, 12, 220);
         const label = ev.combo >= 3 ? `PUSH! x${ev.combo}` : 'PUSH!';
         this.spawnFloatingText(PLAYER_SCREEN_X + 14, y - 78, label, '#fde047');
       } else if (ev.type === 'boost') {
         const y = LANE_CENTERS_Y[ev.lane];
-        this.spawnBurst(PLAYER_SCREEN_X - 10, y, 0xa3e635, 16, -120);
+        this.spawnBurst(PLAYER_SCREEN_X - 24, y, 0xa3e635, 16, -120);
         this.spawnFloatingText(PLAYER_SCREEN_X, y - 78, 'BOOST!', '#bef264');
         syncHudNow = true;
       } else if (ev.type === 'push') {
         const y = this.laneToY(this.sim.player.visualLane);
-        this.spawnBurst(PLAYER_SCREEN_X + 30, y - 16, THEME_COLORS.pushWave, 6, 150);
+        const sparkColor =
+          this.sim.player.vehicleId === 'drilltank'
+            ? THEME_COLORS.tankDrillStripe
+            : THEME_COLORS.pushWave;
+        this.spawnBurst(PLAYER_SCREEN_X + 44, y - 10, sparkColor, 6, 160);
       } else if (
         ev.type === 'countdownTick' ||
         ev.type === 'raceStart' ||
@@ -357,7 +366,6 @@ export class RaceScene extends Phaser.Scene {
       target = this.particlePool[this.activeParticleCount];
       this.activeParticleCount += 1;
     } else {
-      // 上限到達時は残り寿命が最短のスロットを上書き再利用（ゼロアロケーション）
       let minIdx = 0;
       let minLife = this.particlePool[0].life;
       for (let i = 1; i < MAX_PARTICLES; i += 1) {
@@ -408,7 +416,6 @@ export class RaceScene extends Phaser.Scene {
     slot.maxLife = 0.65;
     slot.vy = -75;
 
-    // 色とテキストの変更時のみ Phaser Text テクスチャを更新する
     if (slot.lastColor !== color) {
       slot.lastColor = color;
       slot.text.setColor(color);
@@ -430,8 +437,8 @@ export class RaceScene extends Phaser.Scene {
     if (this.sim.phase === 'racing' && this.sim.player.boostTimer > 0) {
       const py = this.laneToY(this.sim.player.visualLane);
       this.pushParticle(
-        PLAYER_SCREEN_X - 24,
-        py + (Math.random() - 0.5) * 28,
+        PLAYER_SCREEN_X - 42,
+        py + (Math.random() - 0.5) * 24,
         -280 - Math.random() * 140,
         (Math.random() - 0.5) * 40,
         6,
@@ -440,7 +447,6 @@ export class RaceScene extends Phaser.Scene {
       );
     }
 
-    // 固定プール上で swap-pop による O(1) 更新（ゼロアロケーション）
     let i = this.activeParticleCount;
     while (i > 0) {
       i -= 1;
@@ -555,27 +561,21 @@ export class RaceScene extends Phaser.Scene {
       g.fillRoundedRect(finishX - 58, TRACK_TOP_Y - 134, 116, 36, 8);
     }
 
-    // 最高速（Lv5）またはブースト時のスピードライン
-    const showSpeedLines =
-      !this.reducedMotion &&
-      this.sim.phase === 'racing' &&
-      (this.sim.player.boostTimer > 0 || this.sim.player.speedLevel === MAX_SPEED_LEVEL);
-    if (showSpeedLines) {
-      const boosted = this.sim.player.boostTimer > 0;
-      const lineCount = boosted ? 8 : 4;
-      g.fillStyle(0xe0f2fe, boosted ? 0.35 : 0.18);
+    // 実速度に応じたスピードライン（高速域・ドリル戦車LV5の疾走感を強調）
+    const speed = this.sim.player.speed;
+    if (!this.reducedMotion && this.sim.phase === 'racing' && (speed >= 700 || this.sim.player.boostTimer > 0)) {
+      const extreme = speed >= 980 || this.sim.player.boostTimer > 0;
+      const lineCount = extreme ? 9 : 4;
+      g.fillStyle(0xe0f2fe, extreme ? 0.36 : 0.18);
       for (let i = 0; i < lineCount; i += 1) {
         const y = 70 + ((i * 89 + this.animTime * 40) % (GAME_HEIGHT - 140));
         const x =
-          GAME_WIDTH - ((this.animTime * (boosted ? 1900 : 1400) + i * 270) % (GAME_WIDTH + 220));
-        g.fillRect(x, y, boosted ? 120 : 88, 3);
+          GAME_WIDTH - ((this.animTime * (extreme ? 2200 : 1450) + i * 270) % (GAME_WIDTH + 220));
+        g.fillRect(x, y, extreme ? 136 : 90, 3);
       }
     }
   }
 
-  /**
-   * 視界開始インデックスを1回だけ前進させ、レーン 0→2 の固定順でゼロアロケーション描画する。
-   */
   private drawWorld(camX: number): void {
     const g = this.worldGraphics;
     g.clear();
@@ -606,8 +606,9 @@ export class RaceScene extends Phaser.Scene {
       }
 
       if (pLaneBucket === lane) {
-        this.drawRunner(
+        this.drawVehicle(
           g,
+          p.vehicleId,
           PLAYER_SCREEN_X,
           this.laneToY(p.visualLane),
           p.action,
@@ -625,7 +626,6 @@ export class RaceScene extends Phaser.Scene {
     sx: number,
     laneY: number
   ): void {
-    // PUSH で弾き飛ばされた障害物は非表示にする
     if (obs.kind === 'barrier' && this.sim.isObstacleCleared(obs.id)) {
       return;
     }
@@ -650,7 +650,6 @@ export class RaceScene extends Phaser.Scene {
     }
 
     if (obs.kind === 'barrier') {
-      // PUSH で弾き飛ばせるオレンジ障害物（右向き二重シェブロンアイコン）
       g.fillStyle(0x000000, 0.34);
       g.fillEllipse(sx, laneY + 26, 56, 14);
       g.fillStyle(THEME_COLORS.barrier, alpha);
@@ -669,7 +668,6 @@ export class RaceScene extends Phaser.Scene {
       return;
     }
 
-    // wall（レーン変更で回避する赤バリケード）
     g.fillStyle(0x000000, 0.38);
     g.fillEllipse(sx, laneY + 28, 64, 16);
     g.fillStyle(THEME_COLORS.wall, alpha);
@@ -681,8 +679,30 @@ export class RaceScene extends Phaser.Scene {
     g.strokeRoundedRect(sx - 26, laneY - 68, 52, 92, 10);
   }
 
-  private drawRunner(
+  private drawWheel(
     g: Phaser.GameObjects.Graphics,
+    cx: number,
+    cy: number,
+    radius: number,
+    spinAngle: number,
+    alpha: number
+  ): void {
+    g.fillStyle(0x0f172a, alpha);
+    g.fillCircle(cx, cy, radius);
+    g.fillStyle(0x94a3b8, alpha);
+    g.fillCircle(cx, cy, radius * 0.48);
+    const sx = Math.cos(spinAngle) * (radius * 0.55);
+    const sy = Math.sin(spinAngle) * (radius * 0.55);
+    g.lineStyle(2, 0x0f172a, alpha);
+    g.beginPath();
+    g.moveTo(cx - sx, cy - sy);
+    g.lineTo(cx + sx, cy + sy);
+    g.strokePath();
+  }
+
+  private drawVehicle(
+    g: Phaser.GameObjects.Graphics,
+    vehicleId: VehicleId,
     x: number,
     laneY: number,
     action: PlayerAction,
@@ -691,48 +711,196 @@ export class RaceScene extends Phaser.Scene {
     faded: boolean
   ): void {
     const alpha = faded ? 0.38 : 1;
-    const bodyColor = THEME_COLORS.playerBody;
-    const accentColor = THEME_COLORS.playerAccent;
-
-    g.fillStyle(0x000000, 0.35);
-    g.fillEllipse(x, laneY + 26, 48, 14);
-
-    // 速度段階に応じて脚の回転ピッチを変える（ゴール後の滑走中も自然に動かす）
-    const strideFreq = 10 + this.sim.player.speedLevel * 2.8;
     const isMoving =
       (this.sim.phase === 'racing' || this.sim.phase === 'finish') && this.sim.player.speed > 5;
-    const stride = isMoving ? Math.sin(this.animTime * strideFreq) : 0;
+    const spin = isMoving ? this.sim.player.distance * 0.08 : 0;
+    const bounce = isMoving && !this.reducedMotion ? Math.sin(this.animTime * 22) * 1.2 : 0;
     const lungeX = action === 'push' ? Math.sin(pushProgress * Math.PI) * 14 : 0;
     const rx = x + lungeX;
+    const ry = laneY + bounce;
 
-    g.lineStyle(9, 0x0f172a, alpha);
-    g.beginPath();
-    g.moveTo(rx - 4, laneY + 6);
-    g.lineTo(rx - 14 + stride * 12, laneY + 24);
-    g.moveTo(rx + 4, laneY + 6);
-    g.lineTo(rx + 14 - stride * 12, laneY + 24);
-    g.strokePath();
+    // 地面の影
+    g.fillStyle(0x000000, 0.36);
+    g.fillEllipse(rx, laneY + 26, 98, 16);
 
-    g.fillStyle(stunned ? 0xfca5a5 : bodyColor, alpha);
-    g.fillRoundedRect(rx - 20, laneY - 38, 40, 46, 12);
-
-    g.fillStyle(accentColor, alpha);
-    g.fillRect(rx - 12, laneY - 22, 24, 10);
-
-    g.fillStyle(0xf8fafc, alpha);
-    g.fillCircle(rx + 4, laneY - 50, 16);
-    g.fillStyle(bodyColor, alpha);
-    g.fillRoundedRect(rx + 4, laneY - 56, 16, 8, 4);
+    if (vehicleId === 'sedan') {
+      this.drawRedSedan(g, rx, ry, spin, stunned, alpha);
+    } else if (vehicleId === 'keitruck') {
+      this.drawWhiteKeiTruck(g, rx, ry, spin, stunned, alpha);
+    } else {
+      this.drawDrillTank(g, rx, ry, spin, action === 'push', stunned, alpha);
+    }
 
     // PUSH アクション時の前方ショックウェーブ演出
     if (action === 'push') {
       const waveAlpha = Math.max(0.15, 1 - pushProgress * 0.85) * alpha;
-      const reach = 26 + pushProgress * 36;
-      g.fillStyle(THEME_COLORS.pushWave, waveAlpha * 0.45);
-      g.fillRoundedRect(rx + 14, laneY - 36, reach - 8, 44, 14);
+      const reach = 28 + pushProgress * 36;
+      const noseX = vehicleId === 'drilltank' ? rx + 50 : rx + 42;
+      const waveColor =
+        vehicleId === 'drilltank' ? THEME_COLORS.tankDrillStripe : THEME_COLORS.pushWave;
+      g.fillStyle(waveColor, waveAlpha * 0.42);
+      g.fillRoundedRect(noseX - 4, ry - 30, reach - 8, 42, 14);
       g.lineStyle(5, 0xe0f2fe, waveAlpha);
       g.beginPath();
-      g.arc(rx + 18, laneY - 14, reach, -0.7, 0.7, false);
+      g.arc(noseX, ry - 9, reach, -0.7, 0.7, false);
+      g.strokePath();
+    }
+  }
+
+  /** 1機目：赤い普通自動車 */
+  private drawRedSedan(
+    g: Phaser.GameObjects.Graphics,
+    rx: number,
+    ry: number,
+    spin: number,
+    stunned: boolean,
+    alpha: number
+  ): void {
+    const body = stunned ? 0xfca5a5 : THEME_COLORS.sedanBody;
+    const dark = stunned ? 0xf87171 : THEME_COLORS.sedanDark;
+
+    // 下部ボディ
+    g.fillStyle(body, alpha);
+    g.fillRoundedRect(rx - 44, ry - 18, 88, 30, 8);
+    // バンパー・サイドライン
+    g.fillStyle(dark, alpha);
+    g.fillRect(rx - 44, ry + 4, 88, 6);
+    // キャビン（屋根）
+    g.fillStyle(body, alpha);
+    g.fillRoundedRect(rx - 24, ry - 38, 48, 24, 9);
+    // ウィンドウ（フロント・リア）
+    g.fillStyle(THEME_COLORS.sedanGlass, alpha);
+    g.fillRoundedRect(rx - 18, ry - 34, 16, 15, 4);
+    g.fillRoundedRect(rx + 2, ry - 34, 17, 15, 4);
+    // ヘッドライト＆テールランプ
+    g.fillStyle(0xfef08a, alpha);
+    g.fillRect(rx + 38, ry - 13, 6, 8);
+    g.fillStyle(0xfb7185, alpha);
+    g.fillRect(rx - 44, ry - 13, 5, 8);
+
+    this.drawWheel(g, rx - 24, ry + 14, 12, spin, alpha);
+    this.drawWheel(g, rx + 24, ry + 14, 12, spin, alpha);
+  }
+
+  /** 2機目：白い軽トラ */
+  private drawWhiteKeiTruck(
+    g: Phaser.GameObjects.Graphics,
+    rx: number,
+    ry: number,
+    spin: number,
+    stunned: boolean,
+    alpha: number
+  ): void {
+    const body = stunned ? 0xfecaca : THEME_COLORS.keiBody;
+    const shade = stunned ? 0xfca5a5 : THEME_COLORS.keiShade;
+
+    // 荷台の積荷（木箱アクセント）
+    g.fillStyle(THEME_COLORS.keiCargo, alpha);
+    g.fillRoundedRect(rx - 38, ry - 26, 30, 18, 4);
+    g.lineStyle(2, 0x92400e, alpha);
+    g.strokeRoundedRect(rx - 38, ry - 26, 30, 18, 4);
+
+    // 荷台（フラットベッド＋あおり）
+    g.fillStyle(body, alpha);
+    g.fillRoundedRect(rx - 44, ry - 14, 52, 26, 4);
+    g.fillStyle(shade, alpha);
+    g.fillRect(rx - 44, ry - 4, 52, 4);
+    // 鳥居（キャビン後ろの枠）
+    g.fillStyle(shade, alpha);
+    g.fillRect(rx + 4, ry - 38, 4, 26);
+
+    // キャブオーバー前面（角張った軽トラの顔）
+    g.fillStyle(body, alpha);
+    g.fillRoundedRect(rx + 8, ry - 40, 34, 52, 6);
+    // フロントガラス
+    g.fillStyle(THEME_COLORS.keiGlass, alpha);
+    g.fillRoundedRect(rx + 18, ry - 35, 20, 18, 4);
+    // バンパー・ヘッドライト
+    g.fillStyle(0x334155, alpha);
+    g.fillRect(rx + 36, ry + 4, 8, 7);
+    g.fillStyle(0xfef08a, alpha);
+    g.fillRect(rx + 36, ry - 10, 6, 8);
+    g.fillStyle(0xf87171, alpha);
+    g.fillRect(rx - 44, ry - 4, 4, 7);
+
+    this.drawWheel(g, rx - 24, ry + 14, 11, spin, alpha);
+    this.drawWheel(g, rx + 24, ry + 14, 11, spin, alpha);
+  }
+
+  /** 3機目：先端にドリルが付いた戦車 */
+  private drawDrillTank(
+    g: Phaser.GameObjects.Graphics,
+    rx: number,
+    ry: number,
+    spin: number,
+    pushing: boolean,
+    stunned: boolean,
+    alpha: number
+  ): void {
+    const body = stunned ? 0xfca5a5 : THEME_COLORS.tankBody;
+    const dark = stunned ? 0xf87171 : THEME_COLORS.tankDark;
+
+    // キャタピラ本体
+    g.fillStyle(THEME_COLORS.tankTrack, alpha);
+    g.fillRoundedRect(rx - 46, ry + 2, 76, 24, 12);
+    // 転輪（4連）
+    for (let i = 0; i < 4; i += 1) {
+      this.drawWheel(g, rx - 34 + i * 18, ry + 14, 8, spin, alpha);
+    }
+
+    // 車体装甲
+    g.fillStyle(body, alpha);
+    g.fillRoundedRect(rx - 42, ry - 20, 72, 24, 6);
+    g.fillStyle(dark, alpha);
+    g.fillRect(rx - 40, ry - 4, 68, 5);
+
+    // 砲塔＋ハッチ
+    g.fillStyle(body, alpha);
+    g.fillRoundedRect(rx - 28, ry - 40, 40, 22, 7);
+    g.fillStyle(dark, alpha);
+    g.fillRoundedRect(rx - 18, ry - 45, 18, 6, 3);
+    // バイザー/スリット
+    g.fillStyle(0xfef08a, alpha);
+    g.fillRect(rx + 2, ry - 34, 8, 5);
+
+    // 先端の回転ドリル（コーン＋螺旋ストライプ）
+    const drillBaseX = rx + 28;
+    const drillTipX = rx + 62 + (pushing ? 6 : 0);
+    const drillCenterY = ry - 8;
+    g.fillStyle(THEME_COLORS.tankDrill, alpha);
+    g.fillTriangle(
+      drillBaseX,
+      drillCenterY - 15,
+      drillBaseX,
+      drillCenterY + 15,
+      drillTipX,
+      drillCenterY
+    );
+    g.lineStyle(2, 0x64748b, alpha);
+    g.strokeTriangle(
+      drillBaseX,
+      drillCenterY - 15,
+      drillBaseX,
+      drillCenterY + 15,
+      drillTipX,
+      drillCenterY
+    );
+
+    // 回転を表現する螺旋ライン（終端側も円錐幅に合わせて収める）
+    const drillPhase = this.reducedMotion ? 0 : (this.animTime * (pushing ? 26 : 10)) % 1;
+    const drillLen = drillTipX - drillBaseX;
+    g.lineStyle(3, THEME_COLORS.tankDrillStripe, alpha);
+    for (let i = 0; i < 3; i += 1) {
+      const t1 = (i + drillPhase) / 3;
+      const sx1 = drillBaseX + drillLen * t1;
+      const sx2 = Math.min(drillTipX - 2, sx1 + 4);
+      const t2 = (sx2 - drillBaseX) / drillLen;
+      const halfH1 = 14 * (1 - t1);
+      const halfH2 = 14 * (1 - t2);
+      if (halfH1 < 2 || halfH2 < 1.5) continue;
+      g.beginPath();
+      g.moveTo(sx1, drillCenterY - halfH1);
+      g.lineTo(sx2, drillCenterY + halfH2);
       g.strokePath();
     }
   }

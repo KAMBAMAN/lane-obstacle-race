@@ -161,31 +161,109 @@
         <div class="panel">
           <p class="eyebrow">3-LANE OBSTACLE RUNNER</p>
           <h1 id="title-heading" class="title">LANE RUSH</h1>
-          <div class="legend">
-            <div class="legend-item">
-              <span class="badge barrier">障害物</span>
-              <span>PUSHで突破</span>
-            </div>
-            <div class="legend-item">
-              <span class="badge wall">バリケード</span>
-              <span>上下で回避</span>
-            </div>
-            <div class="legend-item">
-              <span class="badge boost">加速帯</span>
-              <span>一時ブースト</span>
-            </div>
-            <div class="legend-item">
-              <span class="badge speed">速度 1〜5</span>
-              <span>加速・減速で切替</span>
-            </div>
+
+          <!-- 機体選択（3機体：名前・タグ・レンジ幅は VEHICLE_SPECS から同期） -->
+          <div
+            id="vehicle-picker"
+            class="vehicle-picker"
+            role="radiogroup"
+            aria-label="機体選択"
+            aria-describedby="vehicle-summary"
+          >
+            <button
+              type="button"
+              class="vehicle-card selected"
+              role="radio"
+              aria-checked="true"
+              data-vehicle="sedan"
+            >
+              <svg class="vehicle-svg" viewBox="0 0 96 44" aria-hidden="true">
+                <rect x="8" y="20" width="76" height="14" rx="4" fill="#dc2626" />
+                <rect x="24" y="9" width="40" height="14" rx="5" fill="#dc2626" />
+                <rect x="29" y="12" width="13" height="9" rx="2" fill="#93c5fd" />
+                <rect x="45" y="12" width="14" height="9" rx="2" fill="#93c5fd" />
+                <rect x="79" y="23" width="5" height="5" fill="#fef08a" />
+                <circle cx="25" cy="35" r="7" fill="#0f172a" />
+                <circle cx="25" cy="35" r="3" fill="#94a3b8" />
+                <circle cx="67" cy="35" r="7" fill="#0f172a" />
+                <circle cx="67" cy="35" r="3" fill="#94a3b8" />
+              </svg>
+              <span class="vehicle-name"></span>
+              <span class="vehicle-tag sedan"></span>
+              <div class="vehicle-range" aria-hidden="true">
+                <span class="range-fill"></span>
+              </div>
+              <span class="vehicle-speed-label"></span>
+            </button>
+
+            <button
+              type="button"
+              class="vehicle-card"
+              role="radio"
+              aria-checked="false"
+              data-vehicle="keitruck"
+            >
+              <svg class="vehicle-svg" viewBox="0 0 96 44" aria-hidden="true">
+                <rect x="13" y="14" width="24" height="11" rx="2" fill="#d97706" />
+                <rect x="8" y="22" width="44" height="12" rx="2" fill="#f8fafc" />
+                <rect x="52" y="8" width="28" height="26" rx="4" fill="#f8fafc" />
+                <rect x="61" y="11" width="15" height="11" rx="2" fill="#7dd3fc" />
+                <rect x="76" y="24" width="4" height="5" fill="#fef08a" />
+                <circle cx="25" cy="35" r="6.5" fill="#0f172a" />
+                <circle cx="25" cy="35" r="2.8" fill="#94a3b8" />
+                <circle cx="67" cy="35" r="6.5" fill="#0f172a" />
+                <circle cx="67" cy="35" r="2.8" fill="#94a3b8" />
+              </svg>
+              <span class="vehicle-name"></span>
+              <span class="vehicle-tag keitruck"></span>
+              <div class="vehicle-range" aria-hidden="true">
+                <span class="range-fill"></span>
+              </div>
+              <span class="vehicle-speed-label"></span>
+            </button>
+
+            <button
+              type="button"
+              class="vehicle-card"
+              role="radio"
+              aria-checked="false"
+              data-vehicle="drilltank"
+            >
+              <svg class="vehicle-svg" viewBox="0 0 96 44" aria-hidden="true">
+                <rect x="8" y="26" width="56" height="14" rx="7" fill="#1e293b" />
+                <circle cx="17" cy="33" r="4" fill="#94a3b8" />
+                <circle cx="30" cy="33" r="4" fill="#94a3b8" />
+                <circle cx="43" cy="33" r="4" fill="#94a3b8" />
+                <circle cx="56" cy="33" r="4" fill="#94a3b8" />
+                <rect x="11" y="16" width="52" height="12" rx="3" fill="#4d7c0f" />
+                <rect x="20" y="7" width="28" height="11" rx="4" fill="#4d7c0f" />
+                <polygon points="62,14 62,30 90,22" fill="#e2e8f0" />
+                <line x1="68" y1="16" x2="70" y2="28" stroke="#facc15" stroke-width="2.5" />
+                <line x1="76" y1="18" x2="78" y2="26" stroke="#facc15" stroke-width="2.5" />
+              </svg>
+              <span class="vehicle-name"></span>
+              <span class="vehicle-tag drilltank"></span>
+              <div class="vehicle-range" aria-hidden="true">
+                <span class="range-fill"></span>
+              </div>
+              <span class="vehicle-speed-label"></span>
+            </button>
           </div>
+          <p id="vehicle-summary" class="vehicle-summary" aria-live="polite"></p>
+
+          <div class="mini-legend" aria-label="コースギミック説明">
+            <span><i class="dot barrier" aria-hidden="true"></i>障害物: PUSH突破</span>
+            <span><i class="dot wall" aria-hidden="true"></i>壁: 上下回避</span>
+            <span><i class="dot boost" aria-hidden="true"></i>加速帯: ブースト</span>
+          </div>
+
           <p class="hint">
-            PC: ↑/↓ (W/S) レーン移動 ・ ←/→ (A/D) 減速/加速 ・ Space/J/Z PUSH
+            PC: ↑/↓ (W/S) レーン移動 ・ ←/→ (A/D) 機体選択・減速/加速 ・ Space/J/Z PUSH
           </p>
-          <div class="best-line">
-            ベストタイム: <strong id="title-best-value">--.--s</strong>
+          <div class="title-footer">
+            <span class="best-line">ベストタイム: <strong id="title-best-value">--.--s</strong></span>
+            <button id="btn-start" class="primary-btn" type="button">スタート</button>
           </div>
-          <button id="btn-start" class="primary-btn" type="button">スタート</button>
         </div>
       </div>
 
@@ -203,7 +281,7 @@
         aria-labelledby="result-title"
       >
         <div class="panel">
-          <p class="eyebrow">GOAL!</p>
+          <p id="result-vehicle" class="eyebrow">GOAL! — レッドセダン</p>
           <h2 id="result-title" class="result-title">COURSE CLEAR!</h2>
           <div class="result-grid">
             <div class="result-cell">
@@ -226,7 +304,7 @@
           <p id="result-record-badge" class="record-badge hidden">NEW RECORD!</p>
           <div class="result-actions">
             <button id="btn-retry" class="primary-btn" type="button">もう一回</button>
-            <button id="btn-back-title" class="secondary-btn" type="button">タイトル</button>
+            <button id="btn-back-title" class="secondary-btn" type="button">機体選択へ</button>
           </div>
         </div>
       </div>

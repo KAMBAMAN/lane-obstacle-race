@@ -15,6 +15,7 @@ interface InputControllerOptions {
   isModalBlocking: () => boolean;
   canRetryShortcut: () => boolean;
   onCommand: (command: InputCommand) => void;
+  onTitleVehicleStep: (delta: -1 | 1, followFocus: boolean) => void;
   onStartShortcut: () => void;
   onRetryShortcut: () => void;
   onFirstGesture: () => void;
@@ -157,8 +158,28 @@ export class InputController {
       const phase = this.opts.getPhase();
 
       if (phase === 'title') {
+        const isRadioTarget =
+          ev.target instanceof HTMLElement && ev.target.getAttribute('role') === 'radio';
+
+        if (
+          ev.code === 'ArrowRight' ||
+          ev.code === 'ArrowLeft' ||
+          ev.code === 'ArrowDown' ||
+          ev.code === 'ArrowUp' ||
+          ev.code === 'KeyD' ||
+          ev.code === 'KeyA'
+        ) {
+          ev.preventDefault();
+          if (ev.repeat) return;
+          const delta: -1 | 1 =
+            ev.code === 'ArrowRight' || ev.code === 'ArrowDown' || ev.code === 'KeyD' ? 1 : -1;
+          this.opts.onFirstGesture();
+          this.opts.onTitleVehicleStep(delta, isRadioTarget);
+          return;
+        }
+
         const focusedButton = ev.target instanceof HTMLButtonElement;
-        if (!focusedButton && (ev.code === 'Enter' || ev.code === 'Space')) {
+        if ((!focusedButton || isRadioTarget) && (ev.code === 'Enter' || ev.code === 'Space')) {
           ev.preventDefault();
           if (ev.repeat) return;
           this.opts.onFirstGesture();

@@ -375,8 +375,8 @@ body {
 }
 
 .title {
-  margin: 4px 0 12px;
-  font-size: clamp(32px, 6vw, 52px);
+  margin: 2px 0 10px;
+  font-size: clamp(28px, 5vw, 44px);
   font-weight: 900;
   letter-spacing: 0.04em;
   background: linear-gradient(90deg, #38bdf8, #4ade80, #facc15);
@@ -385,58 +385,156 @@ body {
   color: transparent;
 }
 
-.legend {
+/* 機体選択カード */
+.vehicle-picker {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
 }
 
-.legend-item {
-  background: rgba(30, 41, 59, 0.85);
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  border-radius: 10px;
-  padding: 6px 10px;
+.vehicle-card {
+  background: rgba(30, 41, 59, 0.88);
+  border: 2px solid rgba(148, 163, 184, 0.28);
+  border-radius: 14px;
+  padding: 8px 6px;
+  color: var(--text);
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  gap: 6px;
+  gap: 4px;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: border-color 100ms ease, transform 80ms ease, background-color 100ms ease;
 }
 
-.badge {
+.vehicle-card.selected {
+  border-color: #38bdf8;
+  background: rgba(14, 165, 233, 0.2);
+  box-shadow: 0 0 16px rgba(56, 189, 248, 0.28);
+}
+
+.vehicle-card:active {
+  transform: scale(0.96);
+}
+
+.vehicle-svg {
+  width: 78px;
+  max-width: 100%;
+  height: auto;
+  aspect-ratio: 96 / 44;
+  display: block;
+}
+
+.vehicle-name {
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.15;
+}
+
+.vehicle-tag {
   display: inline-block;
   padding: 2px 7px;
-  border-radius: 6px;
-  font-size: 11px;
+  border-radius: 999px;
+  font-size: 10px;
   font-weight: 800;
   color: #0f172a;
 }
 
-.badge.barrier {
-  background: #fb923c;
-}
-
-.badge.wall {
+.vehicle-tag.sedan {
   background: #f87171;
 }
 
-.badge.boost {
+.vehicle-tag.keitruck {
+  background: #e2e8f0;
+}
+
+.vehicle-tag.drilltank {
   background: #a3e635;
 }
 
-.badge.speed {
-  background: #38bdf8;
+.vehicle-range {
+  position: relative;
+  width: 90%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.85);
+  overflow: hidden;
+  margin-top: 2px;
 }
 
-.hint {
-  margin: 6px 0 10px;
+.range-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8, #facc15);
+}
+
+.vehicle-speed-label {
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.vehicle-summary {
+  margin: 0 0 6px;
   font-size: 12px;
+  color: #e2e8f0;
+  font-weight: 600;
+}
+
+.mini-legend {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 0 0 8px;
+  font-size: 11px;
   color: var(--muted);
 }
 
+.mini-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mini-legend .dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+}
+
+.mini-legend .dot.barrier {
+  background: #fb923c;
+}
+
+.mini-legend .dot.wall {
+  background: #f87171;
+}
+
+.mini-legend .dot.boost {
+  background: #a3e635;
+}
+
+.hint {
+  margin: 0 0 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.title-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
 .best-line {
-  margin-bottom: 14px;
   font-size: 13px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -475,6 +573,11 @@ body {
   .secondary-btn:hover,
   .icon-btn:hover {
     filter: brightness(1.08);
+  }
+
+  .vehicle-card:not(.selected):hover {
+    border-color: rgba(148, 163, 184, 0.6);
+    background: rgba(51, 65, 85, 0.9);
   }
 }
 
@@ -580,12 +683,44 @@ body {
 /* Compact landscape mobile tuning */
 @media (max-height: 460px) {
   .panel {
-    padding: 12px 18px;
+    padding: 10px 14px;
   }
 
   .title {
-    font-size: 30px;
-    margin-bottom: 8px;
+    font-size: 24px;
+    margin-bottom: 6px;
+  }
+
+  .vehicle-card {
+    padding: 5px 4px;
+    gap: 2px;
+  }
+
+  .vehicle-svg {
+    width: 60px;
+  }
+
+  .vehicle-name {
+    font-size: 11px;
+  }
+
+  .vehicle-speed-label {
+    font-size: 9px;
+  }
+
+  .vehicle-summary {
+    font-size: 11px;
+    margin-bottom: 4px;
+  }
+
+  .mini-legend {
+    margin-bottom: 6px;
+    font-size: 10px;
+    gap: 4px 10px;
+  }
+
+  .hint {
+    display: none;
   }
 
   .ctrl-btn.ctrl-lane {
@@ -606,6 +741,31 @@ body {
 
 /* Narrow screen tuning */
 @media (max-width: 600px) {
+  .panel {
+    padding: 14px 12px;
+  }
+
+  .vehicle-picker {
+    gap: 6px;
+  }
+
+  .vehicle-card {
+    padding: 6px 4px;
+  }
+
+  .vehicle-svg {
+    width: 58px;
+  }
+
+  .vehicle-name {
+    font-size: 11px;
+  }
+
+  .vehicle-tag {
+    font-size: 9px;
+    padding: 1px 5px;
+  }
+
   .hud-top {
     gap: 6px;
   }
@@ -643,7 +803,8 @@ body {
   .ctrl-btn,
   .primary-btn,
   .secondary-btn,
-  .speed-bar {
+  .speed-bar,
+  .vehicle-card {
     transition: none;
   }
 }

@@ -4,11 +4,23 @@ export type LaneIndex = 0 | 1 | 2;
 
 export type SpeedLevel = 1 | 2 | 3 | 4 | 5;
 
+export type VehicleId = 'sedan' | 'keitruck' | 'drilltank';
+
 export type ObstacleKind = 'barrier' | 'wall' | 'boost';
 
 export type PlayerAction = 'run' | 'push' | 'recover';
 
 export type InputCommand = 'laneUp' | 'laneDown' | 'speedUp' | 'speedDown' | 'push';
+
+export interface VehicleSpec {
+  readonly id: VehicleId;
+  readonly name: string;
+  readonly badge: string;
+  readonly summary: string;
+  readonly speedLevels: Readonly<Record<SpeedLevel, number>>;
+  readonly accel: number;
+  readonly laneLerpRate: number;
+}
 
 /**
  * 不変の障害物定義データ（JSONシリアライズ可能）。
@@ -35,6 +47,7 @@ export interface CourseDefinition {
 }
 
 export interface PlayerState {
+  vehicleId: VehicleId;
   lane: LaneIndex;
   /** 表示用の補間レーン位置 (0.0 〜 2.0) */
   visualLane: number;
@@ -77,6 +90,7 @@ export type RaceEvent =
 
 export interface HudSnapshot {
   phase: GamePhase;
+  vehicleId: VehicleId;
   countdownValue: number;
   showGoBanner: boolean;
   elapsedSec: number;

@@ -2,17 +2,28 @@ import Phaser from 'phaser';
 import './style.css';
 import { SoundEngine } from './game/audio';
 import {
+  FASTEST_VEHICLE_TOP_SPEED,
   GAME_HEIGHT,
   GAME_WIDTH,
+  isVehicleId,
   MAX_SPEED_LEVEL,
   MIN_SPEED_LEVEL,
   RETRY_SHORTCUT_GUARD_SEC,
+  VEHICLE_ORDER,
+  VEHICLE_SPECS,
 } from './game/config';
 import { InputController } from './game/controls';
 import { RaceScene } from './game/raceScene';
 import { RaceSimulation } from './game/simulation';
-import { loadBestTime, loadMuted, saveBestTime, saveMuted } from './game/storage';
-import type { HudSnapshot, RaceEvent } from './game/types';
+import {
+  loadBestTime,
+  loadMuted,
+  loadSelectedVehicle,
+  saveBestTime,
+  saveMuted,
+  saveSelectedVehicle,
+} from './game/storage';
+import type { HudSnapshot, RaceEvent, VehicleId } from './game/types';
 
 function formatTime(sec: number): string {
   return sec.toFixed(2).padStart(5, '0');
@@ -41,7 +52,14 @@ const hudTimeEl = getEl<HTMLSpanElement>('hud-time-value');
 const progressTrackEl = getEl<HTMLDivElement>('hud-progress-track');
 const progPlayerEl = getEl<HTMLDivElement>('prog-player');
 
+const vehiclePickerEl = getEl<HTMLDivElement>('vehicle-picker');
+const vehicleCardEls = Array.from(
+  vehiclePickerEl.querySelectorAll<HTMLButtonElement>('.vehicle-card[data-vehicle]')
+);
+const vehicleSummaryEl = getEl<HTMLParagraphElement>('vehicle-summary');
+
 const titleBestEl = getEl<HTMLElement>('title-best-value');
+const resultVehicleEl = getEl<HTMLParagraphElement>('result-vehicle');
 const resultTimeEl = getEl<HTMLSpanElement>('result-time');
 const resultBestEl = getEl<HTMLSpanElement>('result-best');
 const resultComboEl = getEl<HTMLSpanElement>('result-combo');
@@ -63,7 +81,7 @@ const rotateHintEl = getEl<HTMLDivElement>('rotate-hint');
 const btnDismissRotate = getEl<HTMLButtonElement>('btn-dismiss-rotate');
 
 const soundEngine = new SoundEngine(loadMuted());
-const sim = new RaceSimulation(loadBestTime());
+const sim = new RaceSimulation(loadBestTime(), loadSelectedVehicle());
 const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
 let lastPhase: HudSnapshot['phase'] | null = null;
@@ -104,6 +122,55 @@ function focusPrimaryButtonForPhase(): void {
     btnStart.focus({ preventScroll: true });
   } else if (sim.phase === 'finish') {
     btnRetry.focus({ preventScroll: true });
+  }
+}
+
+function initVehicleCards(): void {
+  for (const card of vehicleCardEls) {
+    const id = card.dataset.vehicle;
+    if (!id || !isVehicleId(id)) continue;
+    const spec = VEHICLE_SPECS[id];
+    const minSpd = spec.speedLevels[MIN_SPEED_LEVEL];
+    const maxSpd = spec.speedLevels[MAX_SPEED_LEVEL];
+    const leftPct = (minSpd / FASTEST_VEHICLE_TOP_SPEED) * 100;
+    const widthPct = Math.max(8, ((maxSpd - minSpd) / FASTEST_VEHICLE_TOP_SPEED) * 100);
+
+    const nameEl = card.querySelector<HTMLElement>('.vehicle-name');
+    const tagEl = card.querySelector<HTMLElement>('.vehicle-tag');
+    const fillEl = card.querySelector<HTMLElement>('.range-fill');
+    const speedLabelEl = card.querySelector<HTMLElement>('.vehicle-speed-label');
+
+    if (nameEl) nameEl.textContent = spec.name;
+    if (tagEl) tagEl.textContent = spec.badge;
+    if (fillEl) {
+      fillEl.style.left = `${leftPct.toFixed(1)}%`;
+      fillEl.style.width = `${widthPct.toFixed(1)}%`;
+    }
+    if (speedLabelEl) speedLabelEl.textContent = `${minSpd}〜${maxSpd}`;
+  }
+}
+
+function refreshVehiclePicker(vehicleId: VehicleId): void {
+  for (const card of vehicleCardEls) {
+    const selected = card.dataset.vehicle === vehicleId;
+    card.classList.toggle('selected', selected);
+    card.setAttribute('aria-checked', selected ? 'true' : 'false');
+    card.tabIndex = selected ? 0 : -1;
+  }
+  vehicleSummaryEl.textContent = VEHICLE_SPECS[vehicleId].summary;
+}
+
+function selectVehicle(vehicleId: VehicleId, moveFocus = false): void {
+  soundEngine.unlock();
+  if (sim.selectedVehicleId !== vehicleId) {
+    sim.selectVehicle(vehicleId);
+    saveSelectedVehicle(vehicleId);
+    refreshVehiclePicker(vehicleId);
+    scene.refreshPreview();
+  }
+  if (moveFocus) {
+    const target = vehicleCardEls.find((card) => card.dataset.vehicle === vehicleId);
+    target?.focus({ preventScroll: true });
   }
 }
 
@@ -152,12 +219,14 @@ function renderHud(snap: HudSnapshot): void {
     btnPush.classList.toggle('countdown-locked', countdownLocked);
 
     if (snap.phase === 'title') {
+      refreshVehiclePicker(snap.vehicleId);
       titleBestEl.textContent = snap.bestTimeSec !== null ? `${formatTime(snap.bestTimeSec)}s` : '--.--s';
       focusPrimaryButtonForPhase();
     }
 
     if (snap.phase === 'finish') {
       finishedAtMs = performance.now();
+      resultVehicleEl.textContent = `GOAL! — ${VEHICLE_SPECS[snap.vehicleId].name}`;
       resultTimeEl.textContent = `${formatTime(snap.elapsedSec)}s`;
       resultBestEl.textContent = snap.bestTimeSec !== null ? `${formatTime(snap.bestTimeSec)}s` : '--.--s';
       resultComboEl.textContent = String(snap.maxCombo);
@@ -285,10 +354,25 @@ const inputController = new InputController({
   isModalBlocking: () => rotateVisible,
   canRetryShortcut: () => performance.now() - finishedAtMs >= RETRY_SHORTCUT_GUARD_SEC * 1000,
   onCommand: (cmd) => sim.handleInput(cmd),
+  onTitleVehicleStep: (delta, followFocus) => {
+    const curIdx = VEHICLE_ORDER.indexOf(sim.selectedVehicleId);
+    const nextIdx = (curIdx + delta + VEHICLE_ORDER.length) % VEHICLE_ORDER.length;
+    selectVehicle(VEHICLE_ORDER[nextIdx], followFocus);
+  },
   onStartShortcut: startRace,
   onRetryShortcut: startRace,
   onFirstGesture: () => soundEngine.unlock(),
 });
+
+// 機体選択カードのクリック対応
+for (const card of vehicleCardEls) {
+  card.addEventListener('click', () => {
+    const id = card.dataset.vehicle;
+    if (id && isVehicleId(id)) {
+      selectVehicle(id, false);
+    }
+  });
+}
 
 btnStart.addEventListener('click', startRace);
 btnRetry.addEventListener('click', startRace);
@@ -304,7 +388,6 @@ btnMute.addEventListener('click', (ev) => {
   const muted = soundEngine.toggleMute();
   saveMuted(muted);
   refreshMuteButton();
-  // マウス/タッチ操作時はフォーカス残留による Space/Enter 誤トグルを防ぐ
   if (ev.detail > 0) {
     btnMute.blur();
   }
@@ -347,7 +430,6 @@ const cleanup = () => {
   game.destroy(true);
 };
 
-// iOS Safari 等の BFCache 復元を壊さないよう persisted=true では破棄しない
 const onPageHide = (ev: PageTransitionEvent) => {
   if (ev.persisted) {
     inputController.resetState();
@@ -372,5 +454,7 @@ window.addEventListener('pagehide', onPageHide);
 window.addEventListener('pageshow', onPageShow);
 
 refreshMuteButton();
+initVehicleCards();
+refreshVehiclePicker(sim.selectedVehicleId);
 updateRotateHint();
 renderHud(sim.getHudSnapshot());
