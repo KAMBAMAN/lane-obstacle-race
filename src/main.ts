@@ -1,19 +1,18 @@
 import Phaser from 'phaser';
 import './style.css';
 import { SoundEngine } from './game/audio';
-import { GAME_HEIGHT, GAME_WIDTH, RETRY_SHORTCUT_GUARD_SEC } from './game/config';
+import {
+  GAME_HEIGHT,
+  GAME_WIDTH,
+  MAX_SPEED_LEVEL,
+  MIN_SPEED_LEVEL,
+  RETRY_SHORTCUT_GUARD_SEC,
+} from './game/config';
 import { InputController } from './game/controls';
 import { RaceScene } from './game/raceScene';
 import { RaceSimulation } from './game/simulation';
 import { loadBestTime, loadMuted, saveBestTime, saveMuted } from './game/storage';
 import type { HudSnapshot, RaceEvent } from './game/types';
-
-function formatRank(rank: number): string {
-  if (rank === 1) return '1st';
-  if (rank === 2) return '2nd';
-  if (rank === 3) return '3rd';
-  return `${rank}th`;
-}
 
 function formatTime(sec: number): string {
   return sec.toFixed(2).padStart(5, '0');
@@ -32,7 +31,10 @@ const overlayFinishEl = getEl<HTMLDivElement>('overlay-finish');
 const countdownEl = getEl<HTMLDivElement>('countdown');
 const countdownTextEl = getEl<HTMLSpanElement>('countdown-text');
 
-const hudRankEl = getEl<HTMLSpanElement>('hud-rank-value');
+const hudSpeedPillEl = getEl<HTMLDivElement>('hud-speed-pill');
+const hudSpeedEl = getEl<HTMLSpanElement>('hud-speed-value');
+const hudSpeedBarsEl = getEl<HTMLDivElement>('hud-speed-bars');
+const speedBarEls = Array.from(hudSpeedBarsEl.querySelectorAll<HTMLSpanElement>('.speed-bar'));
 const hudDistEl = getEl<HTMLSpanElement>('hud-dist-value');
 const hudComboEl = getEl<HTMLSpanElement>('hud-combo-value');
 const hudTimeEl = getEl<HTMLSpanElement>('hud-time-value');
@@ -40,7 +42,6 @@ const progressTrackEl = getEl<HTMLDivElement>('hud-progress-track');
 const progPlayerEl = getEl<HTMLDivElement>('prog-player');
 
 const titleBestEl = getEl<HTMLElement>('title-best-value');
-const resultRankEl = getEl<HTMLHeadingElement>('result-rank');
 const resultTimeEl = getEl<HTMLSpanElement>('result-time');
 const resultBestEl = getEl<HTMLSpanElement>('result-best');
 const resultComboEl = getEl<HTMLSpanElement>('result-combo');
@@ -52,6 +53,11 @@ const btnMuteIcon = getEl<HTMLSpanElement>('btn-mute-icon');
 const btnStart = getEl<HTMLButtonElement>('btn-start');
 const btnRetry = getEl<HTMLButtonElement>('btn-retry');
 const btnBackTitle = getEl<HTMLButtonElement>('btn-back-title');
+const btnUp = getEl<HTMLButtonElement>('btn-up');
+const btnDown = getEl<HTMLButtonElement>('btn-down');
+const btnSpeedUp = getEl<HTMLButtonElement>('btn-speed-up');
+const btnSpeedDown = getEl<HTMLButtonElement>('btn-speed-down');
+const btnPush = getEl<HTMLButtonElement>('btn-push');
 
 const rotateHintEl = getEl<HTMLDivElement>('rotate-hint');
 const btnDismissRotate = getEl<HTMLButtonElement>('btn-dismiss-rotate');
@@ -61,38 +67,44 @@ const sim = new RaceSimulation(loadBestTime());
 const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
 let lastPhase: HudSnapshot['phase'] | null = null;
+let lastShowBanner = false;
 let lastCountdownText = '';
-let lastRankText = '';
+let lastSpeedLevel = -1;
+let lastBoosted = false;
 let lastDistText = '';
 let lastTimeText = '';
 let lastComboText = '';
 let lastCourseMeters = -1;
 let lastProgressNow = -1;
+let lastDotPx = '';
 let finishedAtMs = 0;
 let rotateDismissed = false;
+let rotateVisible = false;
 let cachedTrackWidth = 0;
 let cleanedUp = false;
-let rivalDotEls: HTMLDivElement[] = [];
 
 function updateTrackWidth(): void {
-  cachedTrackWidth = progressTrackEl.clientWidth;
+  const w = progressTrackEl.clientWidth;
+  if (w > 0 && w !== cachedTrackWidth) {
+    cachedTrackWidth = w;
+    lastDotPx = '';
+  }
 }
 
-function ensureRivalDots(skins: HudSnapshot['rivalSkins']): void {
-  if (rivalDotEls.length === skins.length) return;
-  for (const el of rivalDotEls) el.remove();
-  rivalDotEls = skins.map((skinId, idx) => {
-    const dot = document.createElement('div');
-    dot.className = `prog-dot ${skinId}`;
-    dot.title = `CPU ${idx + 1}`;
-    progressTrackEl.insertBefore(dot, progPlayerEl);
-    return dot;
-  });
+function setDotRatio(ratio: number, trackWidth: number): void {
+  const pxStr = (ratio * trackWidth).toFixed(1);
+  if (pxStr === lastDotPx) return;
+  lastDotPx = pxStr;
+  progPlayerEl.style.transform = `translate3d(${pxStr}px, -50%, 0) translateX(-50%)`;
 }
 
-function setDotRatio(el: HTMLDivElement, ratio: number, trackWidth: number): void {
-  const px = ratio * trackWidth;
-  el.style.transform = `translate3d(${px.toFixed(1)}px, -50%, 0) translateX(-50%)`;
+function focusPrimaryButtonForPhase(): void {
+  if (rotateVisible) return;
+  if (sim.phase === 'title') {
+    btnStart.focus({ preventScroll: true });
+  } else if (sim.phase === 'finish') {
+    btnRetry.focus({ preventScroll: true });
+  }
 }
 
 function refreshMuteButton(): void {
@@ -103,7 +115,15 @@ function refreshMuteButton(): void {
 
 function updateRotateHint(): void {
   const isPortraitNarrow = window.innerHeight > window.innerWidth && window.innerWidth < 768;
-  rotateHintEl.classList.toggle('hidden', !(isPortraitNarrow && !rotateDismissed));
+  const nextVisible = isPortraitNarrow && !rotateDismissed;
+  if (nextVisible === rotateVisible) return;
+  rotateVisible = nextVisible;
+  rotateHintEl.classList.toggle('hidden', !nextVisible);
+  if (nextVisible) {
+    btnDismissRotate.focus({ preventScroll: true });
+  } else {
+    focusPrimaryButtonForPhase();
+  }
 }
 
 function handleRaceEvent(event: RaceEvent): void {
@@ -113,8 +133,6 @@ function handleRaceEvent(event: RaceEvent): void {
 }
 
 function renderHud(snap: HudSnapshot): void {
-  ensureRivalDots(snap.rivalSkins);
-
   if (snap.phase !== lastPhase) {
     const prevPhase = lastPhase;
     lastPhase = snap.phase;
@@ -128,22 +146,24 @@ function renderHud(snap: HudSnapshot): void {
     hudEl.classList.toggle('hidden', snap.phase === 'title');
     touchControlsEl.classList.toggle('hidden', snap.phase !== 'racing' && snap.phase !== 'countdown');
 
+    const countdownLocked = snap.phase === 'countdown';
+    btnUp.classList.toggle('countdown-locked', countdownLocked);
+    btnDown.classList.toggle('countdown-locked', countdownLocked);
+    btnPush.classList.toggle('countdown-locked', countdownLocked);
+
     if (snap.phase === 'title') {
-      titleBestEl.textContent = snap.bestTimeSec !== null ? `${formatTime(snap.bestTimeSec)}s` : '--.--';
-      if (rotateHintEl.classList.contains('hidden')) {
-        btnStart.focus({ preventScroll: true });
-      }
+      titleBestEl.textContent = snap.bestTimeSec !== null ? `${formatTime(snap.bestTimeSec)}s` : '--.--s';
+      focusPrimaryButtonForPhase();
     }
 
     if (snap.phase === 'finish') {
       finishedAtMs = performance.now();
-      resultRankEl.textContent = `${formatRank(snap.rank)} PLACE`;
       resultTimeEl.textContent = `${formatTime(snap.elapsedSec)}s`;
       resultBestEl.textContent = snap.bestTimeSec !== null ? `${formatTime(snap.bestTimeSec)}s` : '--.--s';
       resultComboEl.textContent = String(snap.maxCombo);
       resultHitsEl.textContent = String(snap.hits);
       resultRecordBadgeEl.classList.toggle('hidden', !snap.isNewRecord);
-      btnRetry.focus({ preventScroll: true });
+      focusPrimaryButtonForPhase();
     }
 
     if (snap.phase !== 'title') {
@@ -151,9 +171,12 @@ function renderHud(snap: HudSnapshot): void {
     }
   }
 
-  // カウントダウン＋GO!バナー
+  // カウントダウン＋GO!バナー（差分更新）
   const showBanner = snap.phase === 'countdown' || snap.showGoBanner;
-  countdownEl.classList.toggle('hidden', !showBanner);
+  if (showBanner !== lastShowBanner) {
+    lastShowBanner = showBanner;
+    countdownEl.classList.toggle('hidden', !showBanner);
+  }
   if (showBanner) {
     const nextText = snap.phase === 'countdown' ? String(Math.max(1, snap.countdownValue)) : 'GO!';
     if (nextText !== lastCountdownText) {
@@ -166,10 +189,24 @@ function renderHud(snap: HudSnapshot): void {
 
   if (snap.phase === 'title') return;
 
-  const rankText = formatRank(snap.rank);
-  if (rankText !== lastRankText) {
-    lastRankText = rankText;
-    hudRankEl.textContent = rankText;
+  if (snap.speedLevel !== lastSpeedLevel) {
+    lastSpeedLevel = snap.speedLevel;
+    hudSpeedEl.textContent = `LV ${snap.speedLevel}/${MAX_SPEED_LEVEL}`;
+    hudSpeedPillEl.setAttribute('aria-label', `速度レベル ${snap.speedLevel} / ${MAX_SPEED_LEVEL}`);
+    for (let i = 0; i < speedBarEls.length; i += 1) {
+      speedBarEls[i].classList.toggle('active', i < snap.speedLevel);
+    }
+    const atMax = snap.speedLevel >= MAX_SPEED_LEVEL;
+    const atMin = snap.speedLevel <= MIN_SPEED_LEVEL;
+    btnSpeedUp.classList.toggle('at-limit', atMax);
+    btnSpeedUp.setAttribute('aria-disabled', atMax ? 'true' : 'false');
+    btnSpeedDown.classList.toggle('at-limit', atMin);
+    btnSpeedDown.setAttribute('aria-disabled', atMin ? 'true' : 'false');
+  }
+
+  if (snap.boosted !== lastBoosted) {
+    lastBoosted = snap.boosted;
+    hudSpeedPillEl.classList.toggle('boosted', snap.boosted);
   }
 
   const distText = `${snap.distanceMeters} / ${snap.courseMeters}m`;
@@ -205,13 +242,7 @@ function renderHud(snap: HudSnapshot): void {
   }
 
   if (cachedTrackWidth > 0) {
-    setDotRatio(progPlayerEl, snap.playerRatio, cachedTrackWidth);
-    for (let i = 0; i < rivalDotEls.length; i += 1) {
-      const ratio = snap.rivalRatios[i];
-      if (ratio !== undefined) {
-        setDotRatio(rivalDotEls[i], ratio, cachedTrackWidth);
-      }
-    }
+    setDotRatio(snap.playerRatio, cachedTrackWidth);
   }
 }
 
@@ -243,12 +274,15 @@ function startRace(): void {
 
 const inputController = new InputController({
   elements: {
-    up: getEl<HTMLButtonElement>('btn-up'),
-    down: getEl<HTMLButtonElement>('btn-down'),
-    jump: getEl<HTMLButtonElement>('btn-jump'),
-    slide: getEl<HTMLButtonElement>('btn-slide'),
+    container: touchControlsEl,
+    up: btnUp,
+    down: btnDown,
+    speedUp: btnSpeedUp,
+    speedDown: btnSpeedDown,
+    push: btnPush,
   },
   getPhase: () => sim.phase,
+  isModalBlocking: () => rotateVisible,
   canRetryShortcut: () => performance.now() - finishedAtMs >= RETRY_SHORTCUT_GUARD_SEC * 1000,
   onCommand: (cmd) => sim.handleInput(cmd),
   onStartShortcut: startRace,
@@ -265,11 +299,15 @@ btnBackTitle.addEventListener('click', () => {
   scene.resetVisualState();
 });
 
-btnMute.addEventListener('click', () => {
+btnMute.addEventListener('click', (ev) => {
   soundEngine.unlock();
   const muted = soundEngine.toggleMute();
   saveMuted(muted);
   refreshMuteButton();
+  // マウス/タッチ操作時はフォーカス残留による Space/Enter 誤トグルを防ぐ
+  if (ev.detail > 0) {
+    btnMute.blur();
+  }
 });
 
 btnDismissRotate.addEventListener('click', () => {
@@ -288,26 +326,50 @@ const onOrientationChange = () => {
 const portraitQuery = window.matchMedia?.('(orientation: portrait)');
 const onPortraitChange = () => onResize();
 
+const trackResizeObserver =
+  typeof ResizeObserver !== 'undefined'
+    ? new ResizeObserver(() => updateTrackWidth())
+    : null;
+trackResizeObserver?.observe(progressTrackEl);
+
 const cleanup = () => {
   if (cleanedUp) return;
   cleanedUp = true;
+  trackResizeObserver?.disconnect();
   inputController.destroy();
   soundEngine.dispose();
   document.removeEventListener('visibilitychange', onVisibilityChange);
   window.removeEventListener('resize', onResize);
   window.removeEventListener('orientationchange', onOrientationChange);
   portraitQuery?.removeEventListener('change', onPortraitChange);
-  window.removeEventListener('pagehide', cleanup);
-  window.removeEventListener('beforeunload', cleanup);
+  window.removeEventListener('pagehide', onPageHide);
+  window.removeEventListener('pageshow', onPageShow);
   game.destroy(true);
+};
+
+// iOS Safari 等の BFCache 復元を壊さないよう persisted=true では破棄しない
+const onPageHide = (ev: PageTransitionEvent) => {
+  if (ev.persisted) {
+    inputController.resetState();
+    soundEngine.handleVisibilityChange(true);
+  } else {
+    cleanup();
+  }
+};
+
+const onPageShow = (ev: PageTransitionEvent) => {
+  if (ev.persisted) {
+    updateRotateHint();
+    updateTrackWidth();
+  }
 };
 
 document.addEventListener('visibilitychange', onVisibilityChange);
 window.addEventListener('resize', onResize);
 window.addEventListener('orientationchange', onOrientationChange);
 portraitQuery?.addEventListener('change', onPortraitChange);
-window.addEventListener('pagehide', cleanup);
-window.addEventListener('beforeunload', cleanup);
+window.addEventListener('pagehide', onPageHide);
+window.addEventListener('pageshow', onPageShow);
 
 refreshMuteButton();
 updateRotateHint();

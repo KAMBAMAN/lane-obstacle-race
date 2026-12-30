@@ -1,15 +1,18 @@
 import type { GamePhase, InputCommand } from './types';
 
 interface ControlElements {
+  container: HTMLElement;
   up: HTMLButtonElement;
   down: HTMLButtonElement;
-  jump: HTMLButtonElement;
-  slide: HTMLButtonElement;
+  speedUp: HTMLButtonElement;
+  speedDown: HTMLButtonElement;
+  push: HTMLButtonElement;
 }
 
 interface InputControllerOptions {
   elements: ControlElements;
   getPhase: () => GamePhase;
+  isModalBlocking: () => boolean;
   canRetryShortcut: () => boolean;
   onCommand: (command: InputCommand) => void;
   onStartShortcut: () => void;
@@ -21,6 +24,29 @@ function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
+function mapRacingKey(code: string): InputCommand | null {
+  switch (code) {
+    case 'ArrowUp':
+    case 'KeyW':
+      return 'laneUp';
+    case 'ArrowDown':
+    case 'KeyS':
+      return 'laneDown';
+    case 'ArrowRight':
+    case 'KeyD':
+      return 'speedUp';
+    case 'ArrowLeft':
+    case 'KeyA':
+      return 'speedDown';
+    case 'Space':
+    case 'KeyJ':
+    case 'KeyZ':
+      return 'push';
+    default:
+      return null;
+  }
 }
 
 /**
@@ -47,11 +73,18 @@ export class InputController {
   }
 
   private bindButtons(): void {
+    const onContextMenu = (ev: MouseEvent) => ev.preventDefault();
+    this.opts.elements.container.addEventListener('contextmenu', onContextMenu);
+    this.cleanups.push(() =>
+      this.opts.elements.container.removeEventListener('contextmenu', onContextMenu)
+    );
+
     const entries: Array<[HTMLButtonElement, InputCommand]> = [
       [this.opts.elements.up, 'laneUp'],
       [this.opts.elements.down, 'laneDown'],
-      [this.opts.elements.jump, 'jump'],
-      [this.opts.elements.slide, 'slide'],
+      [this.opts.elements.speedUp, 'speedUp'],
+      [this.opts.elements.speedDown, 'speedDown'],
+      [this.opts.elements.push, 'push'],
     ];
 
     for (const [btn, cmd] of entries) {
@@ -60,16 +93,22 @@ export class InputController {
 
       const onDown = (ev: PointerEvent) => {
         if (ev.pointerType === 'mouse' && ev.button !== 0) return;
-        if (this.opts.getPhase() !== 'racing' && this.opts.getPhase() !== 'countdown') return;
+        const phase = this.opts.getPhase();
+        const isSpeedCmd = cmd === 'speedUp' || cmd === 'speedDown';
+        if (phase === 'countdown' && !isSpeedCmd) return;
+        if (phase !== 'racing' && phase !== 'countdown') return;
+
         ev.preventDefault();
         this.opts.onFirstGesture();
+
+        if (btn.classList.contains('at-limit')) return;
 
         pointerSet.add(ev.pointerId);
         btn.classList.add('active');
         try {
           btn.setPointerCapture(ev.pointerId);
         } catch {
-          // 未サポートブラウザでは無視
+          // キャプチャ未対応環境は pointerleave でフォールバック解除
         }
         this.opts.onCommand(cmd);
       };
@@ -81,24 +120,39 @@ export class InputController {
         }
       };
 
+      const onLeave = (ev: PointerEvent) => {
+        let captured = false;
+        try {
+          captured = btn.hasPointerCapture(ev.pointerId);
+        } catch {
+          captured = false;
+        }
+        if (!captured) {
+          onRelease(ev);
+        }
+      };
+
       btn.addEventListener('pointerdown', onDown, { passive: false });
       btn.addEventListener('pointerup', onRelease);
       btn.addEventListener('pointercancel', onRelease);
       btn.addEventListener('lostpointercapture', onRelease);
+      btn.addEventListener('pointerleave', onLeave);
 
       this.cleanups.push(() => {
         btn.removeEventListener('pointerdown', onDown);
         btn.removeEventListener('pointerup', onRelease);
         btn.removeEventListener('pointercancel', onRelease);
         btn.removeEventListener('lostpointercapture', onRelease);
+        btn.removeEventListener('pointerleave', onLeave);
       });
     }
   }
 
   private bindKeyboard(): void {
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
       if (isEditableTarget(ev.target)) return;
+      if (this.opts.isModalBlocking()) return;
 
       const phase = this.opts.getPhase();
 
@@ -106,6 +160,7 @@ export class InputController {
         const focusedButton = ev.target instanceof HTMLButtonElement;
         if (!focusedButton && (ev.code === 'Enter' || ev.code === 'Space')) {
           ev.preventDefault();
+          if (ev.repeat) return;
           this.opts.onFirstGesture();
           this.opts.onStartShortcut();
         }
@@ -114,7 +169,7 @@ export class InputController {
 
       if (phase === 'finish') {
         if (!this.opts.canRetryShortcut()) {
-          // ゴール直後のジャンプ残入力でボタンが誤クリックされるのを防ぐ
+          // ゴール直後の長押しリピート・残入力による誤クリックを確実に抑止
           if (ev.code === 'Enter' || ev.code === 'Space' || ev.code === 'KeyR') {
             ev.preventDefault();
           }
@@ -123,41 +178,35 @@ export class InputController {
         const focusedButton = ev.target instanceof HTMLButtonElement;
         if (ev.code === 'KeyR' || (!focusedButton && (ev.code === 'Enter' || ev.code === 'Space'))) {
           ev.preventDefault();
+          if (ev.repeat) return;
           this.opts.onFirstGesture();
           this.opts.onRetryShortcut();
         }
         return;
       }
 
+      if (phase === 'countdown') {
+        const cmd = mapRacingKey(ev.code);
+        if (cmd || ev.code === 'Enter') {
+          // カウントダウン中のフライング操作でミュートボタン等が誤発火しないよう抑止
+          ev.preventDefault();
+          if (ev.repeat) return;
+          if (cmd === 'speedUp' || cmd === 'speedDown') {
+            this.opts.onFirstGesture();
+            this.opts.onCommand(cmd);
+          }
+        }
+        return;
+      }
+
       if (phase !== 'racing') return;
 
-      this.opts.onFirstGesture();
-
-      switch (ev.code) {
-        case 'ArrowUp':
-        case 'KeyW':
-          ev.preventDefault();
-          this.opts.onCommand('laneUp');
-          break;
-        case 'ArrowDown':
-        case 'KeyS':
-          ev.preventDefault();
-          this.opts.onCommand('laneDown');
-          break;
-        case 'Space':
-        case 'ArrowRight':
-        case 'KeyJ':
-          ev.preventDefault();
-          this.opts.onCommand('jump');
-          break;
-        case 'ShiftLeft':
-        case 'ShiftRight':
-        case 'KeyZ':
-        case 'KeyK':
-        case 'KeyX':
-          ev.preventDefault();
-          this.opts.onCommand('slide');
-          break;
+      const cmd = mapRacingKey(ev.code);
+      if (cmd) {
+        ev.preventDefault();
+        if (ev.repeat) return;
+        this.opts.onFirstGesture();
+        this.opts.onCommand(cmd);
       }
     };
 

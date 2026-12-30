@@ -5,7 +5,7 @@ import {
   DEFAULT_COURSE_SEED,
   PIXELS_PER_METER,
 } from './config';
-import type { CourseDefinition, LaneIndex, ObstacleDefinition, ObstacleKind, RivalDefinition } from './types';
+import type { CourseDefinition, LaneIndex, ObstacleDefinition, ObstacleKind } from './types';
 
 /** Numerical Recipes LCG パラメータ（決定論的コース生成用） */
 const LCG_MULTIPLIER = 1664525;
@@ -21,10 +21,8 @@ function createRng(seed: number): () => number {
 
 function getObstacleWidth(kind: ObstacleKind): number {
   switch (kind) {
-    case 'hurdle':
-      return 34;
-    case 'overhead':
-      return 64;
+    case 'barrier':
+      return 44;
     case 'wall':
       return 48;
     case 'boost':
@@ -32,28 +30,9 @@ function getObstacleWidth(kind: ObstacleKind): number {
   }
 }
 
-export const DEFAULT_RIVALS: readonly RivalDefinition[] = [
-  {
-    id: 0,
-    name: 'RED',
-    skinId: 'rival_red',
-    initialLane: 0,
-    baseSpeedFactor: 0.96,
-    reactionDist: 175,
-  },
-  {
-    id: 1,
-    name: 'PURPLE',
-    skinId: 'rival_purple',
-    initialLane: 2,
-    baseSpeedFactor: 0.91,
-    reactionDist: 155,
-  },
-];
-
 /**
  * 決定論的でフェアな3レーンコース定義を生成する。
- * 各ウェーブで必ず1レーン以上は障害物のない通行可能レーンを保証する。
+ * 各ウェーブで必ず1レーン以上は障害物のない通行可能レーンを保証し、壁は1ウェーブ最大1枚に抑える。
  */
 export function generateCourse(
   seed = DEFAULT_COURSE_SEED,
@@ -69,9 +48,9 @@ export function generateCourse(
 
   while (dist < COURSE_LENGTH - endPadding) {
     const progress = dist / COURSE_LENGTH;
-    // 終盤でもブースト時のジャンプ/スライド1回分以上の間隔を確保
-    const minSpacing = (18 - progress * 3.5) * PIXELS_PER_METER;
-    const maxSpacing = (25 - progress * 5.0) * PIXELS_PER_METER;
+    // 進行に応じて少しずつ間隔を詰める（最高速でも対応できる下限を維持）
+    const minSpacing = (18.5 - progress * 4.0) * PIXELS_PER_METER;
+    const maxSpacing = (25.5 - progress * 5.0) * PIXELS_PER_METER;
 
     const laneOrder: LaneIndex[] = [0, 1, 2];
     for (let i = laneOrder.length - 1; i > 0; i -= 1) {
@@ -82,7 +61,7 @@ export function generateCourse(
     }
 
     const roll = rng();
-    const obstacleCount = progress < 0.2 ? (roll < 0.65 ? 1 : 2) : roll < 0.35 ? 1 : 2;
+    const obstacleCount = progress < 0.2 ? (roll < 0.6 ? 1 : 2) : roll < 0.32 ? 1 : 2;
     let placedWallCount = 0;
 
     for (let i = 0; i < obstacleCount; i += 1) {
@@ -90,15 +69,11 @@ export function generateCourse(
       const kindRoll = rng();
       let kind: ObstacleKind;
 
-      if (kindRoll < 0.34) {
-        kind = 'hurdle';
-      } else if (kindRoll < 0.66) {
-        kind = 'overhead';
-      } else if (kindRoll < 0.92 && placedWallCount < 2) {
+      if (kindRoll < 0.64 || placedWallCount >= 1) {
+        kind = 'barrier';
+      } else {
         kind = 'wall';
         placedWallCount += 1;
-      } else {
-        kind = 'hurdle';
       }
 
       obstacles.push({
@@ -111,7 +86,7 @@ export function generateCourse(
     }
 
     const freeLane = laneOrder[obstacleCount];
-    if (freeLane !== undefined && rng() < 0.38) {
+    if (freeLane !== undefined && rng() < 0.36) {
       obstacles.push({
         id: nextId++,
         kind: 'boost',
@@ -132,6 +107,5 @@ export function generateCourse(
     lengthMeters: COURSE_METERS,
     lengthPixels: COURSE_LENGTH,
     obstacles,
-    rivals: DEFAULT_RIVALS,
   };
 }

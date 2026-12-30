@@ -14,9 +14,18 @@
       <!-- プレイ中HUD -->
       <div id="hud" class="hud hidden" aria-live="off">
         <div class="hud-top">
-          <div class="hud-pill hud-rank">
-            <span class="label">RANK</span>
-            <span id="hud-rank-value" class="value">1st</span>
+          <div id="hud-speed-pill" class="hud-pill hud-speed" aria-label="速度レベル 3 / 5">
+            <span class="label">SPEED</span>
+            <div class="speed-readout">
+              <span id="hud-speed-value" class="value">LV 3/5</span>
+              <div id="hud-speed-bars" class="speed-bars" aria-hidden="true">
+                <span class="speed-bar active"></span>
+                <span class="speed-bar active"></span>
+                <span class="speed-bar active"></span>
+                <span class="speed-bar"></span>
+                <span class="speed-bar"></span>
+              </div>
+            </div>
           </div>
 
           <div class="hud-progress-wrap">
@@ -29,7 +38,7 @@
               aria-valuemax="1500"
               aria-valuenow="0"
             >
-              <div id="prog-player" class="prog-dot player" title="YOU"></div>
+              <div id="prog-player" class="prog-dot" title="YOU"></div>
             </div>
             <div class="hud-progress-meta">
               <span id="hud-dist-value">0 / 1500m</span>
@@ -56,15 +65,32 @@
       </div>
 
       <!-- タッチ＆マウス両対応ボタン（横持ち左右親指配置） -->
-      <div id="touch-controls" class="touch-controls hidden">
+      <div
+        id="touch-controls"
+        class="touch-controls hidden"
+        role="group"
+        aria-label="ゲーム操作ボタン"
+      >
         <div class="ctrl-group ctrl-left">
-          <button id="btn-up" class="ctrl-btn ctrl-lane" type="button" aria-label="上のレーンへ移動">
+          <button
+            id="btn-up"
+            class="ctrl-btn ctrl-lane"
+            type="button"
+            tabindex="-1"
+            aria-label="上のレーンへ移動"
+          >
             <svg class="ctrl-svg" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M12 5l8 12H4z" fill="currentColor" />
             </svg>
             <span class="ctrl-sub">UP</span>
           </button>
-          <button id="btn-down" class="ctrl-btn ctrl-lane" type="button" aria-label="下のレーンへ移動">
+          <button
+            id="btn-down"
+            class="ctrl-btn ctrl-lane"
+            type="button"
+            tabindex="-1"
+            aria-label="下のレーンへ移動"
+          >
             <svg class="ctrl-svg" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M12 19L4 7h16z" fill="currentColor" />
             </svg>
@@ -73,23 +99,53 @@
         </div>
 
         <div class="ctrl-group ctrl-right">
-          <button id="btn-slide" class="ctrl-btn ctrl-slide" type="button" aria-label="スライド">
-            <svg class="ctrl-svg" viewBox="0 0 24 24" aria-hidden="true">
+          <div class="ctrl-speed-col">
+            <button
+              id="btn-speed-up"
+              class="ctrl-btn ctrl-speed ctrl-speed-up"
+              type="button"
+              tabindex="-1"
+              aria-label="加速（速度レベルを上げる）"
+              aria-disabled="false"
+            >
+              <svg class="ctrl-svg" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z" fill="currentColor" />
+              </svg>
+              <span class="ctrl-sub">加速</span>
+            </button>
+            <button
+              id="btn-speed-down"
+              class="ctrl-btn ctrl-speed ctrl-speed-down"
+              type="button"
+              tabindex="-1"
+              aria-label="減速（速度レベルを下げる）"
+              aria-disabled="false"
+            >
+              <svg class="ctrl-svg" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5 11h14v2H5z" fill="currentColor" />
+              </svg>
+              <span class="ctrl-sub">減速</span>
+            </button>
+          </div>
+
+          <button
+            id="btn-push"
+            class="ctrl-btn ctrl-push"
+            type="button"
+            tabindex="-1"
+            aria-label="PUSH（障害物を突破）"
+          >
+            <svg class="ctrl-svg ctrl-svg-lg" viewBox="0 0 24 24" aria-hidden="true">
               <path
-                d="M5 7h8v6h4l-6 7-6-7h4V9H5z"
-                fill="currentColor"
+                d="M5 6l6 6-6 6M13 6l6 6-6 6"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="3"
+                stroke-linecap="round"
+                stroke-linejoin="round"
               />
             </svg>
-            <span class="ctrl-sub">SLIDE</span>
-          </button>
-          <button id="btn-jump" class="ctrl-btn ctrl-jump" type="button" aria-label="ジャンプ">
-            <svg class="ctrl-svg" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                d="M12 4l6 7h-4v6H6v-2h6v-4H6z"
-                fill="currentColor"
-              />
-            </svg>
-            <span class="ctrl-sub">JUMP</span>
+            <span class="ctrl-sub ctrl-sub-lg">PUSH</span>
           </button>
         </div>
       </div>
@@ -107,12 +163,8 @@
           <h1 id="title-heading" class="title">LANE RUSH</h1>
           <div class="legend">
             <div class="legend-item">
-              <span class="badge hurdle">ハードル</span>
-              <span>JUMPで越える</span>
-            </div>
-            <div class="legend-item">
-              <span class="badge overhead">頭上バー</span>
-              <span>SLIDEでくぐる</span>
+              <span class="badge barrier">障害物</span>
+              <span>PUSHで突破</span>
             </div>
             <div class="legend-item">
               <span class="badge wall">バリケード</span>
@@ -120,14 +172,18 @@
             </div>
             <div class="legend-item">
               <span class="badge boost">加速帯</span>
-              <span>スピードUP</span>
+              <span>一時ブースト</span>
+            </div>
+            <div class="legend-item">
+              <span class="badge speed">速度 1〜5</span>
+              <span>加速・減速で切替</span>
             </div>
           </div>
           <p class="hint">
-            PC: ↑/↓ (W/S) レーン移動 ・ Space/→/J ジャンプ ・ Shift/Z/X/K スライド
+            PC: ↑/↓ (W/S) レーン移動 ・ ←/→ (A/D) 減速/加速 ・ Space/J/Z PUSH
           </p>
           <div class="best-line">
-            ベストタイム: <strong id="title-best-value">--.--</strong>
+            ベストタイム: <strong id="title-best-value">--.--s</strong>
           </div>
           <button id="btn-start" class="primary-btn" type="button">スタート</button>
         </div>
@@ -144,11 +200,11 @@
         class="overlay hidden"
         role="dialog"
         aria-modal="true"
-        aria-labelledby="result-rank"
+        aria-labelledby="result-title"
       >
         <div class="panel">
           <p class="eyebrow">GOAL!</p>
-          <h2 id="result-rank" class="result-rank">1st PLACE</h2>
+          <h2 id="result-title" class="result-title">COURSE CLEAR!</h2>
           <div class="result-grid">
             <div class="result-cell">
               <span class="label">TIME</span>

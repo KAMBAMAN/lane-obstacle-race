@@ -2,13 +2,13 @@ export type GamePhase = 'title' | 'countdown' | 'racing' | 'finish';
 
 export type LaneIndex = 0 | 1 | 2;
 
-export type ObstacleKind = 'hurdle' | 'overhead' | 'wall' | 'boost';
+export type SpeedLevel = 1 | 2 | 3 | 4 | 5;
 
-export type PlayerAction = 'run' | 'jump' | 'slide';
+export type ObstacleKind = 'barrier' | 'wall' | 'boost';
 
-export type InputCommand = 'laneUp' | 'laneDown' | 'jump' | 'slide';
+export type PlayerAction = 'run' | 'push' | 'recover';
 
-export type RivalSkinId = 'rival_red' | 'rival_purple';
+export type InputCommand = 'laneUp' | 'laneDown' | 'speedUp' | 'speedDown' | 'push';
 
 /**
  * 不変の障害物定義データ（JSONシリアライズ可能）。
@@ -32,57 +32,37 @@ export interface CourseDefinition {
   readonly lengthMeters: number;
   readonly lengthPixels: number;
   readonly obstacles: readonly ObstacleDefinition[];
-  readonly rivals: readonly RivalDefinition[];
 }
 
-export interface RivalDefinition {
-  readonly id: number;
-  readonly name: string;
-  readonly skinId: RivalSkinId;
-  readonly initialLane: LaneIndex;
-  readonly baseSpeedFactor: number;
-  readonly reactionDist: number;
-}
-
-export interface RunnerState {
+export interface PlayerState {
   lane: LaneIndex;
   /** 表示用の補間レーン位置 (0.0 〜 2.0) */
   visualLane: number;
   distance: number;
+  speedLevel: SpeedLevel;
   speed: number;
   action: PlayerAction;
   actionTimer: number;
-  jumpHeight: number;
+  /** 0〜1 の PUSH 演出進行度 */
+  pushProgress: number;
   stunTimer: number;
-  boostTimer: number;
-  finished: boolean;
-  finishTime: number | null;
-}
-
-export interface PlayerState extends RunnerState {
   invulnTimer: number;
-  bufferedAction: 'jump' | 'slide' | null;
+  boostTimer: number;
+  bufferedPush: boolean;
   bufferTimer: number;
   combo: number;
   maxCombo: number;
   hits: number;
-}
-
-export interface RivalState extends RunnerState {
-  readonly id: number;
-  readonly name: string;
-  readonly skinId: RivalSkinId;
-  readonly baseSpeedFactor: number;
-  readonly reactionDist: number;
-  laneCooldown: number;
+  finished: boolean;
+  finishTime: number | null;
 }
 
 export type RaceEvent =
   | { type: 'countdownTick'; value: number }
   | { type: 'raceStart' }
   | { type: 'laneChange'; lane: LaneIndex }
-  | { type: 'jump' }
-  | { type: 'slide' }
+  | { type: 'speedChange'; level: SpeedLevel; direction: 'up' | 'down' }
+  | { type: 'push' }
   | { type: 'obstacleHit'; obstacleId: number; kind: ObstacleKind; lane: LaneIndex; dist: number }
   | {
       type: 'obstacleClear';
@@ -93,23 +73,20 @@ export type RaceEvent =
       combo: number;
     }
   | { type: 'boost'; obstacleId: number; lane: LaneIndex; dist: number }
-  | { type: 'finish'; rank: number; timeSec: number; isNewRecord: boolean; bestTimeSec: number };
+  | { type: 'finish'; timeSec: number; isNewRecord: boolean; bestTimeSec: number };
 
 export interface HudSnapshot {
   phase: GamePhase;
   countdownValue: number;
   showGoBanner: boolean;
   elapsedSec: number;
-  rank: number;
+  speedLevel: SpeedLevel;
   distanceMeters: number;
   courseMeters: number;
   playerRatio: number;
-  rivalRatios: readonly number[];
-  rivalSkins: readonly RivalSkinId[];
   combo: number;
   maxCombo: number;
   hits: number;
-  speed: number;
   boosted: boolean;
   bestTimeSec: number | null;
   isNewRecord: boolean;

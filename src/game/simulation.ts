@@ -1,25 +1,25 @@
 import {
   BOOST_DURATION,
-  BOOST_GROUND_MAX_HEIGHT,
+  BOOST_SPEED_BONUS,
   COUNTDOWN_SECONDS,
   DEFAULT_COURSE_SEED,
+  DEFAULT_SPEED_LEVEL,
   FINISH_COAST_DISTANCE,
   GO_BANNER_DURATION,
   INPUT_BUFFER_WINDOW,
   INVULN_DURATION,
-  JUMP_CLEAR_HEIGHT,
-  JUMP_DURATION,
-  JUMP_PEAK_HEIGHT,
   LANE_COLLISION_THRESHOLD,
   LANE_LERP_RATE,
+  MAX_SPEED_LEVEL,
+  MIN_SPEED_LEVEL,
   PIXELS_PER_METER,
   PLAYER_ACCEL,
-  PLAYER_BASE_SPEED,
-  PLAYER_BOOST_SPEED,
   PLAYER_STUN_SPEED,
-  RIVAL_LANE_COOLDOWN,
+  PUSH_ACTIVE_DURATION,
+  PUSH_REACH,
+  PUSH_RECOVERY_DURATION,
   RUNNER_HIT_HALF_WIDTH,
-  SLIDE_DURATION,
+  SPEED_LEVEL_VALUES,
   STUN_DURATION,
 } from './config';
 import { generateCourse } from './course';
@@ -29,17 +29,21 @@ import type {
   HudSnapshot,
   InputCommand,
   LaneIndex,
-  ObstacleKind,
   PlayerState,
   RaceEvent,
-  RivalState,
-  RunnerState,
+  SpeedLevel,
 } from './types';
 
 function clampLane(value: number): LaneIndex {
   if (value <= 0) return 0;
   if (value >= 2) return 2;
   return 1;
+}
+
+function clampSpeedLevel(value: number): SpeedLevel {
+  if (value <= MIN_SPEED_LEVEL) return MIN_SPEED_LEVEL;
+  if (value >= MAX_SPEED_LEVEL) return MAX_SPEED_LEVEL;
+  return value as SpeedLevel;
 }
 
 function clamp01(value: number): number {
@@ -54,22 +58,12 @@ function approach(current: number, target: number, maxDelta: number): number {
   return target;
 }
 
-function lerpVisualLane(runner: RunnerState, dt: number, rate: number): void {
-  runner.visualLane += (runner.lane - runner.visualLane) * Math.min(1, rate * dt);
-}
-
-function isActionClearing(kind: ObstacleKind, action: RunnerState['action'], jumpHeight: number): boolean {
-  if (kind === 'hurdle') {
-    return action === 'jump' && jumpHeight >= JUMP_CLEAR_HEIGHT;
-  }
-  if (kind === 'overhead') {
-    return action === 'slide';
-  }
-  return false;
+function lerpVisualLane(player: PlayerState, dt: number, rate: number): void {
+  player.visualLane += (player.lane - player.visualLane) * Math.min(1, rate * dt);
 }
 
 /**
- * Phaser・DOM・テーマ色に依存しない純TypeScriptのレースシミュレーション。
+ * Phaser・DOM・テーマ色に依存しない純TypeScriptの1人用レースシミュレーション。
  */
 export class RaceSimulation {
   phase: GamePhase = 'title';
@@ -78,17 +72,14 @@ export class RaceSimulation {
   goBannerTimer = 0;
   elapsedSec = 0;
   player!: PlayerState;
-  rivals: RivalState[] = [];
   bestTimeSec: number | null;
   isNewRecord = false;
 
   /** 障害物IDごとの実行時状態（CourseDefinitionの不変性を維持） */
-  private readonly playerTriggeredIds = new Set<number>();
-  private readonly playerClearedIds = new Set<number>();
-  private rivalTriggeredSets: Set<number>[] = [];
+  private readonly triggeredObstacleIds = new Set<number>();
+  private readonly clearedObstacleIds = new Set<number>();
 
   private lastCountdownInt = COUNTDOWN_SECONDS;
-  private finishedRank = 1;
   private seed: number;
   private nextObstacleIdx = 0;
   private pendingEvents: RaceEvent[] = [];
@@ -104,8 +95,12 @@ export class RaceSimulation {
     return this.course.obstacles;
   }
 
-  isObstacleTriggeredByPlayer(obstacleId: number): boolean {
-    return this.playerTriggeredIds.has(obstacleId);
+  isObstacleTriggered(obstacleId: number): boolean {
+    return this.triggeredObstacleIds.has(obstacleId);
+  }
+
+  isObstacleCleared(obstacleId: number): boolean {
+    return this.clearedObstacleIds.has(obstacleId);
   }
 
   private resetRaceState(): void {
@@ -113,14 +108,15 @@ export class RaceSimulation {
       lane: 1,
       visualLane: 1,
       distance: 0,
-      speed: PLAYER_BASE_SPEED,
+      speedLevel: DEFAULT_SPEED_LEVEL,
+      speed: SPEED_LEVEL_VALUES[DEFAULT_SPEED_LEVEL],
       action: 'run',
       actionTimer: 0,
-      jumpHeight: 0,
+      pushProgress: 0,
       stunTimer: 0,
       invulnTimer: 0,
       boostTimer: 0,
-      bufferedAction: null,
+      bufferedPush: false,
       bufferTimer: 0,
       combo: 0,
       maxCombo: 0,
@@ -129,33 +125,13 @@ export class RaceSimulation {
       finishTime: null,
     };
 
-    this.rivals = this.course.rivals.map((def) => ({
-      id: def.id,
-      name: def.name,
-      skinId: def.skinId,
-      baseSpeedFactor: def.baseSpeedFactor,
-      reactionDist: def.reactionDist,
-      lane: def.initialLane,
-      visualLane: def.initialLane,
-      distance: 0,
-      speed: PLAYER_BASE_SPEED * def.baseSpeedFactor,
-      action: 'run',
-      actionTimer: 0,
-      jumpHeight: 0,
-      stunTimer: 0,
-      boostTimer: 0,
-      laneCooldown: 0,
-      finished: false,
-      finishTime: null,
-    }));
-
-    this.playerTriggeredIds.clear();
-    this.playerClearedIds.clear();
-    this.rivalTriggeredSets = this.rivals.map(() => new Set<number>());
+    this.triggeredObstacleIds.clear();
+    this.clearedObstacleIds.clear();
     this.nextObstacleIdx = 0;
+    this.countdownTimer = 0;
+    this.lastCountdownInt = COUNTDOWN_SECONDS;
     this.elapsedSec = 0;
     this.goBannerTimer = 0;
-    this.finishedRank = 1;
     this.isNewRecord = false;
     this.pendingEvents = [];
   }
@@ -185,7 +161,28 @@ export class RaceSimulation {
   }
 
   handleInput(command: InputCommand): void {
-    if (this.phase !== 'racing' || this.player.finished) return;
+    if (this.player.finished) return;
+
+    // 速度段階はカウントダウン中にも事前調整できる
+    if (command === 'speedUp' || command === 'speedDown') {
+      if (this.phase !== 'racing' && this.phase !== 'countdown') return;
+      const delta = command === 'speedUp' ? 1 : -1;
+      const nextLevel = clampSpeedLevel(this.player.speedLevel + delta);
+      if (nextLevel !== this.player.speedLevel) {
+        this.player.speedLevel = nextLevel;
+        if (this.phase === 'countdown') {
+          this.player.speed = SPEED_LEVEL_VALUES[nextLevel];
+        }
+        this.pendingEvents.push({
+          type: 'speedChange',
+          level: nextLevel,
+          direction: delta > 0 ? 'up' : 'down',
+        });
+      }
+      return;
+    }
+
+    if (this.phase !== 'racing') return;
 
     if (command === 'laneUp' || command === 'laneDown') {
       const nextLane = clampLane(this.player.lane + (command === 'laneUp' ? -1 : 1));
@@ -196,20 +193,22 @@ export class RaceSimulation {
       return;
     }
 
+    // PUSH アクション
     if (this.player.action === 'run') {
-      this.startAction(command);
+      this.startPush();
     } else {
-      this.player.bufferedAction = command;
+      this.player.bufferedPush = true;
       this.player.bufferTimer = INPUT_BUFFER_WINDOW;
     }
   }
 
-  private startAction(action: 'jump' | 'slide'): void {
-    this.player.action = action;
-    this.player.actionTimer = action === 'jump' ? JUMP_DURATION : SLIDE_DURATION;
-    this.player.bufferedAction = null;
+  private startPush(): void {
+    this.player.action = 'push';
+    this.player.actionTimer = PUSH_ACTIVE_DURATION;
+    this.player.pushProgress = 0;
+    this.player.bufferedPush = false;
     this.player.bufferTimer = 0;
-    this.pendingEvents.push({ type: action });
+    this.pendingEvents.push({ type: 'push' });
   }
 
   step(dt: number): void {
@@ -243,63 +242,46 @@ export class RaceSimulation {
 
     this.elapsedSec += dt;
     this.updatePlayer(dt);
-    this.updateRivals(dt);
 
     // ゴール到達フレームでは後続の衝突・ヒット判定を行わない
     if (!this.player.finished) {
       this.resolveCollisions();
     } else {
-      this.finalizePlayerFinish();
+      this.finalizeFinish();
     }
   }
 
   private stepFinishCoast(dt: number): void {
     const maxCoast = this.course.lengthPixels + FINISH_COAST_DISTANCE;
-
     if (this.player.distance < maxCoast) {
       this.player.speed = approach(this.player.speed, 160, 260 * dt);
       this.player.distance = Math.min(maxCoast, this.player.distance + this.player.speed * dt);
     } else {
       this.player.speed = 0;
     }
-    this.updateRunnerAction(this.player, dt);
+    this.updatePlayerAction(dt);
     lerpVisualLane(this.player, dt, LANE_LERP_RATE);
-
-    for (const rival of this.rivals) {
-      if (rival.distance < maxCoast) {
-        rival.speed = approach(rival.speed, 140, 220 * dt);
-        rival.distance = Math.min(maxCoast, rival.distance + rival.speed * dt);
-      } else {
-        rival.speed = 0;
-      }
-      if (!rival.finished && rival.distance >= this.course.lengthPixels) {
-        rival.finished = true;
-        rival.finishTime = this.elapsedSec;
-      }
-      this.updateRunnerAction(rival, dt);
-      lerpVisualLane(rival, dt, LANE_LERP_RATE);
-    }
   }
 
-  private updateRunnerAction(runner: RunnerState, dt: number): void {
-    if (runner.action === 'jump') {
-      runner.actionTimer -= dt;
-      const progress = clamp01(1 - runner.actionTimer / JUMP_DURATION);
-      runner.jumpHeight = Math.sin(progress * Math.PI) * JUMP_PEAK_HEIGHT;
-      if (runner.actionTimer <= 0) {
-        runner.action = 'run';
-        runner.actionTimer = 0;
-        runner.jumpHeight = 0;
+  private updatePlayerAction(dt: number): void {
+    const p = this.player;
+    if (p.action === 'push') {
+      p.actionTimer -= dt;
+      p.pushProgress = clamp01(1 - p.actionTimer / PUSH_ACTIVE_DURATION);
+      if (p.actionTimer <= 0) {
+        p.action = 'recover';
+        p.actionTimer = PUSH_RECOVERY_DURATION;
+        p.pushProgress = 1;
       }
-    } else if (runner.action === 'slide') {
-      runner.actionTimer -= dt;
-      runner.jumpHeight = 0;
-      if (runner.actionTimer <= 0) {
-        runner.action = 'run';
-        runner.actionTimer = 0;
+    } else if (p.action === 'recover') {
+      p.actionTimer -= dt;
+      p.pushProgress = 0;
+      if (p.actionTimer <= 0) {
+        p.action = 'run';
+        p.actionTimer = 0;
       }
     } else {
-      runner.jumpHeight = 0;
+      p.pushProgress = 0;
     }
   }
 
@@ -310,25 +292,26 @@ export class RaceSimulation {
     if (p.invulnTimer > 0) p.invulnTimer = Math.max(0, p.invulnTimer - dt);
     if (p.boostTimer > 0) p.boostTimer = Math.max(0, p.boostTimer - dt);
 
-    if (p.bufferTimer > 0) {
-      p.bufferTimer = Math.max(0, p.bufferTimer - dt);
-      if (p.bufferTimer === 0) p.bufferedAction = null;
-    }
-
+    // アクション遷移と先行入力の消費を先に行い、フレーム境界でのロストを防ぐ
     const prevAction = p.action;
-    this.updateRunnerAction(p, dt);
-    if (prevAction !== 'run' && p.action === 'run' && p.bufferedAction) {
-      this.startAction(p.bufferedAction);
+    this.updatePlayerAction(dt);
+    if (prevAction !== 'run' && p.action === 'run' && p.bufferedPush) {
+      this.startPush();
+    } else if (p.bufferTimer > 0) {
+      p.bufferTimer = Math.max(0, p.bufferTimer - dt);
+      if (p.bufferTimer === 0) p.bufferedPush = false;
     }
 
-    let targetSpeed = PLAYER_BASE_SPEED;
+    const gearSpeed = SPEED_LEVEL_VALUES[p.speedLevel];
+    let targetSpeed = gearSpeed;
     if (p.stunTimer > 0) {
-      targetSpeed = PLAYER_STUN_SPEED;
+      targetSpeed = Math.min(PLAYER_STUN_SPEED, gearSpeed);
     } else if (p.boostTimer > 0) {
-      targetSpeed = PLAYER_BOOST_SPEED;
+      targetSpeed = gearSpeed + BOOST_SPEED_BONUS;
     }
 
-    p.speed = approach(p.speed, targetSpeed, (p.boostTimer > 0 ? PLAYER_ACCEL * 2.2 : PLAYER_ACCEL) * dt);
+    const accelRate = p.boostTimer > 0 ? PLAYER_ACCEL * 2.0 : PLAYER_ACCEL;
+    p.speed = approach(p.speed, targetSpeed, accelRate * dt);
     p.distance += p.speed * dt;
     lerpVisualLane(p, dt, LANE_LERP_RATE);
 
@@ -338,9 +321,7 @@ export class RaceSimulation {
     }
   }
 
-  private finalizePlayerFinish(): void {
-    const rank = this.computeLiveRank();
-    this.finishedRank = rank;
+  private finalizeFinish(): void {
     if (this.bestTimeSec === null || this.elapsedSec < this.bestTimeSec) {
       this.bestTimeSec = this.elapsedSec;
       this.isNewRecord = true;
@@ -348,219 +329,95 @@ export class RaceSimulation {
     this.phase = 'finish';
     this.pendingEvents.push({
       type: 'finish',
-      rank,
       timeSec: this.elapsedSec,
       isNewRecord: this.isNewRecord,
       bestTimeSec: this.bestTimeSec,
     });
   }
 
-  private updateRivals(dt: number): void {
-    for (const r of this.rivals) {
-      if (r.stunTimer > 0) r.stunTimer = Math.max(0, r.stunTimer - dt);
-      if (r.boostTimer > 0) r.boostTimer = Math.max(0, r.boostTimer - dt);
-      if (r.laneCooldown > 0) r.laneCooldown = Math.max(0, r.laneCooldown - dt);
-
-      this.updateRunnerAction(r, dt);
-      this.thinkRival(r);
-
-      let targetSpeed = PLAYER_BASE_SPEED * r.baseSpeedFactor;
-      const gap = this.player.distance - r.distance;
-      if (gap > 260) targetSpeed += 38;
-      if (gap < -280) targetSpeed -= 42;
-
-      if (r.stunTimer > 0) {
-        targetSpeed = PLAYER_STUN_SPEED * 1.05;
-      } else if (r.boostTimer > 0) {
-        targetSpeed = PLAYER_BOOST_SPEED * 0.94;
-      }
-
-      r.speed = approach(r.speed, targetSpeed, PLAYER_ACCEL * dt);
-      r.distance += r.speed * dt;
-      lerpVisualLane(r, dt, LANE_LERP_RATE * 0.85);
-
-      if (!r.finished && r.distance >= this.course.lengthPixels) {
-        r.finished = true;
-        r.finishTime = this.elapsedSec;
-      }
-    }
-  }
-
-  /**
-   * レーンの危険度を評価する（0: 安全, 1: アクションで回避可, 2: 壁で通行不可）。
-   */
-  private evaluateLaneHazard(lane: LaneIndex, runnerDist: number, lookAhead: number): number {
-    let worst = 0;
-    const obstacles = this.course.obstacles;
-    for (let i = this.nextObstacleIdx; i < obstacles.length; i += 1) {
-      const obs = obstacles[i];
-      const ahead = obs.dist - runnerDist;
-      if (ahead > lookAhead) break;
-      if (ahead < -30 || obs.lane !== lane || obs.kind === 'boost') continue;
-      if (obs.kind === 'wall') return 2;
-      worst = Math.max(worst, 1);
-    }
-    return worst;
-  }
-
-  private thinkRival(r: RivalState): void {
-    if (r.finished || r.stunTimer > 0) return;
-
-    const obstacles = this.course.obstacles;
-    for (let i = this.nextObstacleIdx; i < obstacles.length; i += 1) {
-      const obs = obstacles[i];
-      const ahead = obs.dist - r.distance;
-      if (ahead > r.reactionDist) break;
-      if (ahead < 20 || obs.kind === 'boost' || obs.lane !== r.lane) continue;
-
-      if (obs.kind === 'hurdle' && r.action === 'run') {
-        r.action = 'jump';
-        r.actionTimer = JUMP_DURATION;
-        return;
-      }
-      if (obs.kind === 'overhead' && r.action === 'run') {
-        r.action = 'slide';
-        r.actionTimer = SLIDE_DURATION;
-        return;
-      }
-      if (obs.kind === 'wall' && r.laneCooldown <= 0) {
-        const candidates: LaneIndex[] = r.lane === 0 ? [1] : r.lane === 2 ? [1] : [0, 2];
-        let bestLane: LaneIndex | null = null;
-        let bestHazard = 3;
-        for (const cand of candidates) {
-          const hazard = this.evaluateLaneHazard(cand, r.distance, r.reactionDist + 90);
-          if (hazard < bestHazard) {
-            bestHazard = hazard;
-            bestLane = cand;
-          }
-        }
-        // 壁しかないレーンへ無理に戻らない（より安全なレーンへ移動）
-        if (bestLane !== null && bestHazard < 2) {
-          r.lane = bestLane;
-          r.laneCooldown = RIVAL_LANE_COOLDOWN;
-        }
-        return;
-      }
-    }
-  }
-
   private resolveCollisions(): void {
     const p = this.player;
     const obstacles = this.course.obstacles;
 
-    let minDist = p.distance;
-    let maxDist = p.distance;
-    for (const r of this.rivals) {
-      if (r.distance < minDist) minDist = r.distance;
-      if (r.distance > maxDist) maxDist = r.distance;
-    }
-
-    const pruneDist = minDist - 180;
+    const pruneDist = p.distance - 180;
     while (this.nextObstacleIdx < obstacles.length && obstacles[this.nextObstacleIdx].dist < pruneDist) {
       this.nextObstacleIdx += 1;
     }
 
-    const stopDist = maxDist + 260;
+    const stopDist = p.distance + 260;
 
     for (let i = this.nextObstacleIdx; i < obstacles.length; i += 1) {
       const obs = obstacles[i];
       if (obs.dist > stopDist) break;
 
+      const inLane = Math.abs(p.visualLane - obs.lane) <= LANE_COLLISION_THRESHOLD;
+      if (!inLane) continue;
+
       const halfObs = obs.width * 0.5;
+      const relDist = obs.dist - p.distance;
 
-      // プレイヤー判定
-      const dxP = Math.abs(obs.dist - p.distance);
-      if (dxP <= halfObs + RUNNER_HIT_HALF_WIDTH) {
-        const inLane = Math.abs(p.visualLane - obs.lane) <= LANE_COLLISION_THRESHOLD;
-        if (inLane) {
-          if (obs.kind === 'boost') {
-            if (!this.playerTriggeredIds.has(obs.id) && p.jumpHeight <= BOOST_GROUND_MAX_HEIGHT) {
-              this.playerTriggeredIds.add(obs.id);
-              p.boostTimer = BOOST_DURATION;
-              p.combo += 1;
-              p.maxCombo = Math.max(p.maxCombo, p.combo);
-              this.pendingEvents.push({
-                type: 'boost',
-                obstacleId: obs.id,
-                lane: obs.lane,
-                dist: obs.dist,
-              });
-            }
-          } else if (isActionClearing(obs.kind, p.action, p.jumpHeight)) {
-            if (!this.playerClearedIds.has(obs.id) && !this.playerTriggeredIds.has(obs.id)) {
-              this.playerClearedIds.add(obs.id);
-              p.combo += 1;
-              p.maxCombo = Math.max(p.maxCombo, p.combo);
-              this.pendingEvents.push({
-                type: 'obstacleClear',
-                obstacleId: obs.id,
-                kind: obs.kind,
-                lane: obs.lane,
-                dist: obs.dist,
-                combo: p.combo,
-              });
-            }
-          } else if (!this.playerTriggeredIds.has(obs.id) && p.invulnTimer <= 0) {
-            this.playerTriggeredIds.add(obs.id);
-            p.hits += 1;
-            p.combo = 0;
-            p.stunTimer = STUN_DURATION;
-            p.invulnTimer = INVULN_DURATION;
-            p.boostTimer = 0;
-            this.pendingEvents.push({
-              type: 'obstacleHit',
-              obstacleId: obs.id,
-              kind: obs.kind,
-              lane: obs.lane,
-              dist: obs.dist,
-            });
-          }
+      // PUSH 発動中は前方の barrier を少し手前から弾き飛ばせる
+      if (
+        obs.kind === 'barrier' &&
+        p.action === 'push' &&
+        !this.clearedObstacleIds.has(obs.id) &&
+        !this.triggeredObstacleIds.has(obs.id)
+      ) {
+        const pushMin = -(halfObs + RUNNER_HIT_HALF_WIDTH);
+        const pushMax = halfObs + RUNNER_HIT_HALF_WIDTH + PUSH_REACH;
+        if (relDist >= pushMin && relDist <= pushMax) {
+          this.clearedObstacleIds.add(obs.id);
+          p.combo += 1;
+          p.maxCombo = Math.max(p.maxCombo, p.combo);
+          this.pendingEvents.push({
+            type: 'obstacleClear',
+            obstacleId: obs.id,
+            kind: obs.kind,
+            lane: obs.lane,
+            dist: obs.dist,
+            combo: p.combo,
+          });
+          continue;
         }
       }
 
-      // CPU判定
-      for (let ri = 0; ri < this.rivals.length; ri += 1) {
-        const triggered = this.rivalTriggeredSets[ri];
-        if (triggered.has(obs.id)) continue;
-        const r = this.rivals[ri];
-        const dxR = Math.abs(obs.dist - r.distance);
-        if (dxR > halfObs + RUNNER_HIT_HALF_WIDTH) continue;
-        if (Math.abs(r.visualLane - obs.lane) > LANE_COLLISION_THRESHOLD) continue;
+      if (Math.abs(relDist) > halfObs + RUNNER_HIT_HALF_WIDTH) continue;
 
-        if (obs.kind === 'boost') {
-          if (r.jumpHeight <= BOOST_GROUND_MAX_HEIGHT) {
-            triggered.add(obs.id);
-            r.boostTimer = BOOST_DURATION * 0.9;
-          }
-        } else if (!isActionClearing(obs.kind, r.action, r.jumpHeight)) {
-          triggered.add(obs.id);
-          r.stunTimer = STUN_DURATION * 0.85;
-          r.boostTimer = 0;
+      if (obs.kind === 'boost') {
+        if (!this.triggeredObstacleIds.has(obs.id)) {
+          this.triggeredObstacleIds.add(obs.id);
+          p.boostTimer = BOOST_DURATION;
+          p.combo += 1;
+          p.maxCombo = Math.max(p.maxCombo, p.combo);
+          this.pendingEvents.push({
+            type: 'boost',
+            obstacleId: obs.id,
+            lane: obs.lane,
+            dist: obs.dist,
+          });
         }
+      } else if (
+        !this.clearedObstacleIds.has(obs.id) &&
+        !this.triggeredObstacleIds.has(obs.id) &&
+        p.invulnTimer <= 0
+      ) {
+        this.triggeredObstacleIds.add(obs.id);
+        p.hits += 1;
+        p.combo = 0;
+        p.stunTimer = STUN_DURATION;
+        p.invulnTimer = INVULN_DURATION;
+        p.boostTimer = 0;
+        // 高速度帯・ブースト中でも確実に衝突ショックが効くよう即時減速
+        p.speed = Math.min(p.speed, PLAYER_STUN_SPEED);
+        this.pendingEvents.push({
+          type: 'obstacleHit',
+          obstacleId: obs.id,
+          kind: obs.kind,
+          lane: obs.lane,
+          dist: obs.dist,
+        });
       }
     }
-  }
-
-  private computeLiveRank(): number {
-    let rank = 1;
-    const p = this.player;
-    for (const r of this.rivals) {
-      if (p.finished && r.finished) {
-        if ((r.finishTime ?? Infinity) < (p.finishTime ?? Infinity)) rank += 1;
-      } else if (r.finished && !p.finished) {
-        rank += 1;
-      } else if (!p.finished && !r.finished && r.distance > p.distance) {
-        rank += 1;
-      }
-    }
-    return rank;
-  }
-
-  getRank(): number {
-    if (this.phase === 'finish') {
-      return this.finishedRank;
-    }
-    return this.computeLiveRank();
   }
 
   drainEvents(): RaceEvent[] {
@@ -581,16 +438,13 @@ export class RaceSimulation {
       countdownValue: Math.max(0, Math.ceil(this.countdownTimer)),
       showGoBanner: this.phase === 'racing' && this.goBannerTimer > 0,
       elapsedSec: this.player.finishTime ?? this.elapsedSec,
-      rank: this.getRank(),
+      speedLevel: this.player.speedLevel,
       distanceMeters,
       courseMeters: this.course.lengthMeters,
       playerRatio: clamp01(this.player.distance / courseLen),
-      rivalRatios: this.rivals.map((r) => clamp01(r.distance / courseLen)),
-      rivalSkins: this.rivals.map((r) => r.skinId),
       combo: this.player.combo,
       maxCombo: this.player.maxCombo,
       hits: this.player.hits,
-      speed: this.player.speed,
       boosted: this.player.boostTimer > 0,
       bestTimeSec: this.bestTimeSec,
       isNewRecord: this.isNewRecord,

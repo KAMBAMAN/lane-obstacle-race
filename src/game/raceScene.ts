@@ -5,11 +5,12 @@ import {
   GAME_HEIGHT,
   GAME_WIDTH,
   LANE_CENTERS_Y,
+  LANE_COUNT,
   LANE_HEIGHT,
   MAX_FRAME_DELTA,
+  MAX_SPEED_LEVEL,
   PIXELS_PER_METER,
   PLAYER_SCREEN_X,
-  RIVAL_SKINS,
   THEME_COLORS,
   TRACK_BOTTOM_Y,
   TRACK_TOP_Y,
@@ -23,6 +24,8 @@ interface FloatingTextSlot {
   life: number;
   maxLife: number;
   vy: number;
+  lastMessage: string;
+  lastColor: string;
 }
 
 interface Particle {
@@ -43,8 +46,8 @@ const MAX_PARTICLES = 96;
 const FLOATING_TEXT_POOL_SIZE = 8;
 
 /**
- * 固定X座標の自機を中心に背景・障害物・CPUをスクロール描画するPhaser 3シーン。
- * 静的レイヤー（空・トラック）は初回のみテクスチャ化し、フローティングテキストはプール再利用してモバイル負荷を抑える。
+ * 固定X座標の自機を中心に背景・障害物をスクロール描画するPhaser 3シーン。
+ * 静的レイヤーは初回のみテクスチャ化し、パーティクルとテキストを固定プールで再利用してモバイル負荷を抑える。
  */
 export class RaceScene extends Phaser.Scene {
   private readonly sim: RaceSimulation;
@@ -58,14 +61,16 @@ export class RaceScene extends Phaser.Scene {
   private animTime = 0;
   private shakeTimer = 0;
   private shakeIntensity = 0;
-  private titleRendered = false;
+  private renderStartIdx = 0;
+  private idleRendered = false;
 
   private skyScrollGraphics!: Phaser.GameObjects.Graphics;
   private trackScrollGraphics!: Phaser.GameObjects.Graphics;
   private worldGraphics!: Phaser.GameObjects.Graphics;
   private fxGraphics!: Phaser.GameObjects.Graphics;
   private floatingPool: FloatingTextSlot[] = [];
-  private particles: Particle[] = [];
+  private readonly particlePool: Particle[];
+  private activeParticleCount = 0;
 
   constructor(
     sim: RaceSimulation,
@@ -80,6 +85,16 @@ export class RaceScene extends Phaser.Scene {
     this.onHudUpdate = onHudUpdate;
     this.onRaceEvent = onRaceEvent;
     this.reducedMotion = reducedMotion;
+    this.particlePool = Array.from({ length: MAX_PARTICLES }, () => ({
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      size: 0,
+      color: 0,
+      life: 0,
+      maxLife: 1,
+    }));
   }
 
   create(): void {
@@ -108,23 +123,45 @@ export class RaceScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.DESTROY, () => this.cleanupVisuals());
 
     this.renderFrame();
-    this.titleRendered = true;
+    this.idleRendered = true;
     this.onHudUpdate(this.sim.getHudSnapshot());
   }
 
-  override update(_time: number, deltaMs: number): void {
-    const rawDt = Math.min(MAX_FRAME_DELTA, Math.max(0, deltaMs / 1000));
+  private hasActiveFloatingText(): boolean {
+    for (let i = 0; i < this.floatingPool.length; i += 1) {
+      if (this.floatingPool[i].active) return true;
+    }
+    return false;
+  }
 
-    // タイトル画面では静止フレームを再利用してバッテリー消費を抑える
-    if (this.sim.phase === 'title') {
-      if (!this.titleRendered) {
+  private isSceneSettled(): boolean {
+    if (this.sim.phase === 'title') return true;
+    if (this.sim.phase === 'finish') {
+      return (
+        this.sim.player.speed === 0 &&
+        this.sim.player.action === 'run' &&
+        Math.abs(this.sim.player.lane - this.sim.player.visualLane) < 0.005 &&
+        this.activeParticleCount === 0 &&
+        this.shakeTimer === 0 &&
+        !this.hasActiveFloatingText()
+      );
+    }
+    return false;
+  }
+
+  override update(_time: number, deltaMs: number): void {
+    // タイトル画面・リザルト静止時は再描画とHUD更新を止めてバッテリー消費を抑える
+    if (this.isSceneSettled()) {
+      if (!this.idleRendered) {
         this.renderFrame();
-        this.titleRendered = true;
+        this.idleRendered = true;
+        this.onHudUpdate(this.sim.getHudSnapshot());
       }
       return;
     }
 
-    this.titleRendered = false;
+    const rawDt = Math.min(MAX_FRAME_DELTA, Math.max(0, deltaMs / 1000));
+    this.idleRendered = false;
     this.accumulator += rawDt;
     this.animTime += rawDt;
 
@@ -149,8 +186,9 @@ export class RaceScene extends Phaser.Scene {
     this.hudEmitTimer = 0;
     this.shakeTimer = 0;
     this.shakeIntensity = 0;
-    this.particles.length = 0;
-    this.titleRendered = false;
+    this.activeParticleCount = 0;
+    this.renderStartIdx = 0;
+    this.idleRendered = false;
 
     for (const slot of this.floatingPool) {
       slot.active = false;
@@ -169,7 +207,7 @@ export class RaceScene extends Phaser.Scene {
   }
 
   private cleanupVisuals(): void {
-    this.particles.length = 0;
+    this.activeParticleCount = 0;
     for (const slot of this.floatingPool) {
       slot.text.destroy();
     }
@@ -191,7 +229,6 @@ export class RaceScene extends Phaser.Scene {
       );
       g.fillRect(0, 0, totalW, skyH);
 
-      // 太陽の光輪
       g.fillStyle(0xfef08a, 0.14);
       g.fillCircle(980 + SHAKE_MARGIN, 118 + SHAKE_MARGIN, 92);
       g.fillStyle(0xfef08a, 0.85);
@@ -206,23 +243,19 @@ export class RaceScene extends Phaser.Scene {
       const trackH = GAME_HEIGHT - trackStartY + SHAKE_MARGIN;
       const g = this.make.graphics({ x: 0, y: 0 });
 
-      // 上側芝生帯
       g.fillStyle(THEME_COLORS.grass, 1);
       g.fillRect(0, 0, totalW, 26);
 
-      // トラック路面（3レーン、隙間・重なりゼロ）
-      for (let i = 0; i < 3; i += 1) {
+      for (let i = 0; i < LANE_COUNT; i += 1) {
         const y = 26 + i * LANE_HEIGHT;
         g.fillStyle(i % 2 === 0 ? THEME_COLORS.trackBase : THEME_COLORS.trackStripe, 1);
         g.fillRect(0, y, totalW, LANE_HEIGHT);
       }
 
-      // 下側芝生帯（シェイク余白込み）
       const bottomGrassY = TRACK_BOTTOM_Y - trackStartY;
       g.fillStyle(THEME_COLORS.grass, 1);
       g.fillRect(0, bottomGrassY, totalW, trackH - bottomGrassY);
 
-      // 路面エッジライン
       g.fillStyle(0xf8fafc, 0.92);
       g.fillRect(0, 24, totalW, 5);
       g.fillRect(0, bottomGrassY - 3, totalW, 5);
@@ -245,7 +278,7 @@ export class RaceScene extends Phaser.Scene {
           strokeThickness: 5,
         })
         .setOrigin(0.5)
-        .setDepth(4)
+        .setDepth(6)
         .setVisible(false);
 
       this.floatingPool.push({
@@ -254,12 +287,16 @@ export class RaceScene extends Phaser.Scene {
         life: 0,
         maxLife: 0.65,
         vy: -75,
+        lastMessage: '',
+        lastColor: '#ffffff',
       });
     }
   }
 
   private processEvents(): void {
     const events = this.sim.drainEvents();
+    let syncHudNow = false;
+
     for (const ev of events) {
       this.soundEngine.handleEvent(ev);
       this.onRaceEvent(ev);
@@ -270,27 +307,39 @@ export class RaceScene extends Phaser.Scene {
           this.shakeIntensity = 9;
         }
         const y = LANE_CENTERS_Y[ev.lane];
-        this.spawnBurst(PLAYER_SCREEN_X + 18, y - 10, 0xf87171, 14);
+        this.spawnBurst(PLAYER_SCREEN_X + 18, y - 10, 0xf87171, 14, -90);
         this.spawnFloatingText(PLAYER_SCREEN_X, y - 72, 'HIT!', '#fca5a5');
       } else if (ev.type === 'obstacleClear') {
         const y = LANE_CENTERS_Y[ev.lane];
-        this.spawnBurst(PLAYER_SCREEN_X, y - 10, 0xfacc15, 8);
-        const label = ev.combo >= 3 ? `NICE! x${ev.combo}` : 'NICE!';
-        this.spawnFloatingText(PLAYER_SCREEN_X, y - 78, label, '#fde047');
+        this.spawnBurst(PLAYER_SCREEN_X + 36, y - 18, THEME_COLORS.barrier, 12, 220);
+        const label = ev.combo >= 3 ? `PUSH! x${ev.combo}` : 'PUSH!';
+        this.spawnFloatingText(PLAYER_SCREEN_X + 14, y - 78, label, '#fde047');
       } else if (ev.type === 'boost') {
         const y = LANE_CENTERS_Y[ev.lane];
-        this.spawnBurst(PLAYER_SCREEN_X - 10, y, 0xa3e635, 16);
+        this.spawnBurst(PLAYER_SCREEN_X - 10, y, 0xa3e635, 16, -120);
         this.spawnFloatingText(PLAYER_SCREEN_X, y - 78, 'BOOST!', '#bef264');
-      } else if (ev.type === 'jump') {
-        const y = LANE_CENTERS_Y[this.sim.player.lane];
-        this.spawnBurst(PLAYER_SCREEN_X - 8, y + 18, 0xe2e8f0, 6);
+        syncHudNow = true;
+      } else if (ev.type === 'push') {
+        const y = this.laneToY(this.sim.player.visualLane);
+        this.spawnBurst(PLAYER_SCREEN_X + 30, y - 16, THEME_COLORS.pushWave, 6, 150);
+      } else if (
+        ev.type === 'countdownTick' ||
+        ev.type === 'raceStart' ||
+        ev.type === 'speedChange'
+      ) {
+        syncHudNow = true;
       } else if (ev.type === 'finish') {
         if (!this.reducedMotion) {
           this.shakeTimer = 0.14;
           this.shakeIntensity = 5;
         }
-        this.onHudUpdate(this.sim.getHudSnapshot());
+        syncHudNow = true;
       }
+    }
+
+    if (syncHudNow) {
+      this.hudEmitTimer = 0;
+      this.onHudUpdate(this.sim.getHudSnapshot());
     }
   }
 
@@ -303,22 +352,42 @@ export class RaceScene extends Phaser.Scene {
     color: number,
     life: number
   ): void {
-    if (this.particles.length >= MAX_PARTICLES) {
-      // 古い粒子を上書きして配列上限を守る
-      this.particles.shift();
+    let target: Particle;
+    if (this.activeParticleCount < MAX_PARTICLES) {
+      target = this.particlePool[this.activeParticleCount];
+      this.activeParticleCount += 1;
+    } else {
+      // 上限到達時は残り寿命が最短のスロットを上書き再利用（ゼロアロケーション）
+      let minIdx = 0;
+      let minLife = this.particlePool[0].life;
+      for (let i = 1; i < MAX_PARTICLES; i += 1) {
+        if (this.particlePool[i].life < minLife) {
+          minLife = this.particlePool[i].life;
+          minIdx = i;
+        }
+      }
+      target = this.particlePool[minIdx];
     }
-    this.particles.push({ x, y, vx, vy, size, color, life, maxLife: life });
+
+    target.x = x;
+    target.y = y;
+    target.vx = vx;
+    target.vy = vy;
+    target.size = size;
+    target.color = color;
+    target.life = life;
+    target.maxLife = life;
   }
 
-  private spawnBurst(x: number, y: number, color: number, count: number): void {
+  private spawnBurst(x: number, y: number, color: number, count: number, biasVx: number): void {
     for (let i = 0; i < count; i += 1) {
       const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.4;
-      const speed = 110 + Math.random() * 210;
-      const life = 0.36 + Math.random() * 0.18;
+      const speed = 110 + Math.random() * 200;
+      const life = 0.34 + Math.random() * 0.18;
       this.pushParticle(
         x,
         y,
-        Math.cos(angle) * speed - 90,
+        Math.cos(angle) * speed + biasVx,
         Math.sin(angle) * speed - 60,
         4 + Math.random() * 5,
         color,
@@ -338,8 +407,16 @@ export class RaceScene extends Phaser.Scene {
     slot.life = 0.65;
     slot.maxLife = 0.65;
     slot.vy = -75;
-    slot.text.setText(message);
-    slot.text.setColor(color);
+
+    // 色とテキストの変更時のみ Phaser Text テクスチャを更新する
+    if (slot.lastColor !== color) {
+      slot.lastColor = color;
+      slot.text.setColor(color);
+    }
+    if (slot.lastMessage !== message) {
+      slot.lastMessage = message;
+      slot.text.setText(message);
+    }
     slot.text.setPosition(x, y);
     slot.text.setAlpha(1);
     slot.text.setVisible(true);
@@ -351,7 +428,7 @@ export class RaceScene extends Phaser.Scene {
     }
 
     if (this.sim.phase === 'racing' && this.sim.player.boostTimer > 0) {
-      const py = this.laneToY(this.sim.player.visualLane) - this.sim.player.jumpHeight;
+      const py = this.laneToY(this.sim.player.visualLane);
       this.pushParticle(
         PLAYER_SCREEN_X - 24,
         py + (Math.random() - 0.5) * 28,
@@ -363,21 +440,23 @@ export class RaceScene extends Phaser.Scene {
       );
     }
 
-    // swap-pop 削除で O(1)
-    let i = this.particles.length;
+    // 固定プール上で swap-pop による O(1) 更新（ゼロアロケーション）
+    let i = this.activeParticleCount;
     while (i > 0) {
       i -= 1;
-      const pt = this.particles[i];
+      const pt = this.particlePool[i];
       pt.x += pt.vx * dt;
       pt.y += pt.vy * dt;
       pt.vy += 420 * dt;
       pt.life -= dt;
       if (pt.life <= 0) {
-        const last = this.particles.length - 1;
-        if (i !== last) {
-          this.particles[i] = this.particles[last];
+        const lastIdx = this.activeParticleCount - 1;
+        if (i !== lastIdx) {
+          const last = this.particlePool[lastIdx];
+          this.particlePool[lastIdx] = pt;
+          this.particlePool[i] = last;
         }
-        this.particles.pop();
+        this.activeParticleCount = lastIdx;
       }
     }
 
@@ -418,7 +497,6 @@ export class RaceScene extends Phaser.Scene {
     const skyG = this.skyScrollGraphics;
     skyG.clear();
 
-    // 遠景の山並み（パララックス 0.12、トラックより奥）
     const farOffset = -(camX * 0.12) % 320;
     skyG.fillStyle(THEME_COLORS.mountainFar, 1);
     skyG.beginPath();
@@ -432,7 +510,6 @@ export class RaceScene extends Phaser.Scene {
     skyG.closePath();
     skyG.fillPath();
 
-    // 近景の丘（パララックス 0.28、下端は depth 2 の芝生/トラックに覆われる）
     const nearOffset = -(camX * 0.28) % 260;
     skyG.fillStyle(THEME_COLORS.mountainNear, 1);
     for (let x = nearOffset - 260; x < GAME_WIDTH + 340; x += 260) {
@@ -442,7 +519,6 @@ export class RaceScene extends Phaser.Scene {
     const g = this.trackScrollGraphics;
     g.clear();
 
-    // スクロールするレーン破線
     const dashStep = 140;
     const dashOffset = -(camX % dashStep);
     g.fillStyle(THEME_COLORS.laneDivider, 0.72);
@@ -451,7 +527,6 @@ export class RaceScene extends Phaser.Scene {
       g.fillRect(x, TRACK_TOP_Y + LANE_HEIGHT * 2 - 3, 76, 6);
     }
 
-    // 距離フラッグ（100mごと）
     const courseLen = this.sim.course.lengthPixels;
     const markerStep = 100 * PIXELS_PER_METER;
     const firstMarker = Math.max(0, Math.floor((camX - 400) / markerStep) * markerStep);
@@ -464,7 +539,6 @@ export class RaceScene extends Phaser.Scene {
       g.fillRect(sx - 3, TRACK_TOP_Y - 46, 22, 16);
     }
 
-    // ゴールライン（チェッカーフラッグ帯）
     const finishX = PLAYER_SCREEN_X + (courseLen - camX);
     if (finishX > -120 && finishX < GAME_WIDTH + 120) {
       const cell = 24;
@@ -481,59 +555,54 @@ export class RaceScene extends Phaser.Scene {
       g.fillRoundedRect(finishX - 58, TRACK_TOP_Y - 134, 116, 36, 8);
     }
 
-    // ブースト時のスピードライン
-    if (!this.reducedMotion && this.sim.player.boostTimer > 0 && this.sim.phase === 'racing') {
-      g.fillStyle(0xe0f2fe, 0.35);
-      for (let i = 0; i < 8; i += 1) {
+    // 最高速（Lv5）またはブースト時のスピードライン
+    const showSpeedLines =
+      !this.reducedMotion &&
+      this.sim.phase === 'racing' &&
+      (this.sim.player.boostTimer > 0 || this.sim.player.speedLevel === MAX_SPEED_LEVEL);
+    if (showSpeedLines) {
+      const boosted = this.sim.player.boostTimer > 0;
+      const lineCount = boosted ? 8 : 4;
+      g.fillStyle(0xe0f2fe, boosted ? 0.35 : 0.18);
+      for (let i = 0; i < lineCount; i += 1) {
         const y = 70 + ((i * 89 + this.animTime * 40) % (GAME_HEIGHT - 140));
-        const x = GAME_WIDTH - ((this.animTime * 1900 + i * 270) % (GAME_WIDTH + 220));
-        g.fillRect(x, y, 120, 3);
+        const x =
+          GAME_WIDTH - ((this.animTime * (boosted ? 1900 : 1400) + i * 270) % (GAME_WIDTH + 220));
+        g.fillRect(x, y, boosted ? 120 : 88, 3);
       }
     }
   }
 
   /**
-   * レーン 0→1→2 の固定順で描画して配列・クロージャ生成をゼロにする。
+   * 視界開始インデックスを1回だけ前進させ、レーン 0→2 の固定順でゼロアロケーション描画する。
    */
   private drawWorld(camX: number): void {
     const g = this.worldGraphics;
     g.clear();
 
     const obstacles = this.sim.obstacles;
+    const minVisibleDist = camX - PLAYER_SCREEN_X - 160;
+    while (
+      this.renderStartIdx < obstacles.length &&
+      obstacles[this.renderStartIdx].dist < minVisibleDist
+    ) {
+      this.renderStartIdx += 1;
+    }
+
     const p = this.sim.player;
     const pLaneBucket = Math.round(p.visualLane);
     const blinkHide =
       !this.reducedMotion && p.invulnTimer > 0 && Math.floor(p.invulnTimer * 18) % 2 === 0;
 
-    for (let lane = 0; lane < 3; lane += 1) {
+    for (let lane = 0; lane < LANE_COUNT; lane += 1) {
       const laneY = LANE_CENTERS_Y[lane];
 
-      for (let i = 0; i < obstacles.length; i += 1) {
+      for (let i = this.renderStartIdx; i < obstacles.length; i += 1) {
         const obs = obstacles[i];
-        if (obs.lane !== lane) continue;
         const sx = PLAYER_SCREEN_X + (obs.dist - camX);
-        if (sx < -160) continue;
         if (sx > GAME_WIDTH + 160) break;
+        if (obs.lane !== lane) continue;
         this.drawObstacle(g, obs, sx, laneY);
-      }
-
-      for (let ri = 0; ri < this.sim.rivals.length; ri += 1) {
-        const rival = this.sim.rivals[ri];
-        if (Math.round(rival.visualLane) !== lane) continue;
-        const sx = PLAYER_SCREEN_X + (rival.distance - camX);
-        if (sx < -100 || sx > GAME_WIDTH + 100) continue;
-        const skin = RIVAL_SKINS[rival.skinId];
-        this.drawRunner(
-          g,
-          sx,
-          this.laneToY(rival.visualLane),
-          rival.jumpHeight,
-          rival.action,
-          skin.body,
-          skin.accent,
-          rival.stunTimer > 0,
-          false
-        );
       }
 
       if (pLaneBucket === lane) {
@@ -541,10 +610,8 @@ export class RaceScene extends Phaser.Scene {
           g,
           PLAYER_SCREEN_X,
           this.laneToY(p.visualLane),
-          p.jumpHeight,
           p.action,
-          THEME_COLORS.playerBody,
-          THEME_COLORS.playerAccent,
+          p.pushProgress,
           p.stunTimer > 0,
           blinkHide
         );
@@ -558,7 +625,12 @@ export class RaceScene extends Phaser.Scene {
     sx: number,
     laneY: number
   ): void {
-    const triggered = this.sim.isObstacleTriggeredByPlayer(obs.id);
+    // PUSH で弾き飛ばされた障害物は非表示にする
+    if (obs.kind === 'barrier' && this.sim.isObstacleCleared(obs.id)) {
+      return;
+    }
+
+    const triggered = this.sim.isObstacleTriggered(obs.id);
     const alpha = triggered ? 0.45 : 1;
 
     if (obs.kind === 'boost') {
@@ -577,41 +649,27 @@ export class RaceScene extends Phaser.Scene {
       return;
     }
 
-    if (obs.kind === 'hurdle') {
-      g.fillStyle(0x000000, 0.32);
-      g.fillEllipse(sx, laneY + 26, 46, 12);
-      g.fillStyle(0xe2e8f0, alpha);
-      g.fillRect(sx - 18, laneY - 18, 6, 44);
-      g.fillRect(sx + 12, laneY - 18, 6, 44);
-      g.fillStyle(THEME_COLORS.hurdle, alpha);
-      g.fillRoundedRect(sx - 24, laneY - 26, 48, 22, 6);
-      g.lineStyle(3, 0xffffff, alpha);
-      g.beginPath();
-      g.moveTo(sx - 10, laneY - 11);
-      g.lineTo(sx, laneY - 21);
-      g.lineTo(sx + 10, laneY - 11);
-      g.strokePath();
+    if (obs.kind === 'barrier') {
+      // PUSH で弾き飛ばせるオレンジ障害物（右向き二重シェブロンアイコン）
+      g.fillStyle(0x000000, 0.34);
+      g.fillEllipse(sx, laneY + 26, 56, 14);
+      g.fillStyle(THEME_COLORS.barrier, alpha);
+      g.fillRoundedRect(sx - 24, laneY - 46, 48, 70, 10);
+      g.lineStyle(3, 0xfff7ed, alpha);
+      g.strokeRoundedRect(sx - 24, laneY - 46, 48, 70, 10);
+      g.lineStyle(4, 0xffffff, alpha);
+      for (let i = -1; i <= 0; i += 1) {
+        const cx = sx + i * 12 + 4;
+        g.beginPath();
+        g.moveTo(cx - 6, laneY - 22);
+        g.lineTo(cx + 5, laneY - 11);
+        g.lineTo(cx - 6, laneY);
+        g.strokePath();
+      }
       return;
     }
 
-    if (obs.kind === 'overhead') {
-      g.fillStyle(0x000000, 0.25);
-      g.fillEllipse(sx, laneY + 26, 68, 12);
-      g.fillStyle(0x64748b, alpha);
-      g.fillRect(sx - 30, laneY - 76, 6, 102);
-      g.fillRect(sx + 24, laneY - 76, 6, 102);
-      g.fillStyle(THEME_COLORS.overhead, alpha);
-      g.fillRoundedRect(sx - 36, laneY - 78, 72, 46, 8);
-      g.lineStyle(3, 0xffffff, alpha);
-      g.beginPath();
-      g.moveTo(sx - 12, laneY - 62);
-      g.lineTo(sx, laneY - 46);
-      g.lineTo(sx + 12, laneY - 62);
-      g.strokePath();
-      return;
-    }
-
-    // wall（レーン変更で回避するバリケード）
+    // wall（レーン変更で回避する赤バリケード）
     g.fillStyle(0x000000, 0.38);
     g.fillEllipse(sx, laneY + 28, 64, 16);
     g.fillStyle(THEME_COLORS.wall, alpha);
@@ -627,56 +685,63 @@ export class RaceScene extends Phaser.Scene {
     g: Phaser.GameObjects.Graphics,
     x: number,
     laneY: number,
-    jumpHeight: number,
     action: PlayerAction,
-    bodyColor: number,
-    accentColor: number,
+    pushProgress: number,
     stunned: boolean,
     faded: boolean
   ): void {
     const alpha = faded ? 0.38 : 1;
-    const shadowScale = Math.max(0.45, 1 - jumpHeight / 140);
-    g.fillStyle(0x000000, 0.35 * shadowScale);
-    g.fillEllipse(x, laneY + 26, 48 * shadowScale, 14 * shadowScale);
+    const bodyColor = THEME_COLORS.playerBody;
+    const accentColor = THEME_COLORS.playerAccent;
 
-    const drawY = laneY - jumpHeight;
-    const stride = this.sim.phase === 'racing' ? Math.sin(this.animTime * 18) : 0;
+    g.fillStyle(0x000000, 0.35);
+    g.fillEllipse(x, laneY + 26, 48, 14);
 
-    if (action === 'slide') {
-      g.fillStyle(bodyColor, alpha);
-      g.fillRoundedRect(x - 32, drawY - 4, 62, 28, 12);
-      g.fillStyle(accentColor, alpha);
-      g.fillCircle(x + 22, drawY - 2, 14);
-      g.fillStyle(0x0f172a, alpha);
-      g.fillRect(x + 26, drawY - 6, 8, 5);
-      return;
-    }
+    // 速度段階に応じて脚の回転ピッチを変える（ゴール後の滑走中も自然に動かす）
+    const strideFreq = 10 + this.sim.player.speedLevel * 2.8;
+    const isMoving =
+      (this.sim.phase === 'racing' || this.sim.phase === 'finish') && this.sim.player.speed > 5;
+    const stride = isMoving ? Math.sin(this.animTime * strideFreq) : 0;
+    const lungeX = action === 'push' ? Math.sin(pushProgress * Math.PI) * 14 : 0;
+    const rx = x + lungeX;
 
     g.lineStyle(9, 0x0f172a, alpha);
     g.beginPath();
-    g.moveTo(x - 4, drawY + 6);
-    g.lineTo(x - 14 + stride * 12, drawY + 24);
-    g.moveTo(x + 4, drawY + 6);
-    g.lineTo(x + 14 - stride * 12, drawY + 24);
+    g.moveTo(rx - 4, laneY + 6);
+    g.lineTo(rx - 14 + stride * 12, laneY + 24);
+    g.moveTo(rx + 4, laneY + 6);
+    g.lineTo(rx + 14 - stride * 12, laneY + 24);
     g.strokePath();
 
     g.fillStyle(stunned ? 0xfca5a5 : bodyColor, alpha);
-    g.fillRoundedRect(x - 20, drawY - 38, 40, 46, 12);
+    g.fillRoundedRect(rx - 20, laneY - 38, 40, 46, 12);
 
     g.fillStyle(accentColor, alpha);
-    g.fillRect(x - 12, drawY - 22, 24, 10);
+    g.fillRect(rx - 12, laneY - 22, 24, 10);
 
     g.fillStyle(0xf8fafc, alpha);
-    g.fillCircle(x + 4, drawY - 50, 16);
+    g.fillCircle(rx + 4, laneY - 50, 16);
     g.fillStyle(bodyColor, alpha);
-    g.fillRoundedRect(x + 4, drawY - 56, 16, 8, 4);
+    g.fillRoundedRect(rx + 4, laneY - 56, 16, 8, 4);
+
+    // PUSH アクション時の前方ショックウェーブ演出
+    if (action === 'push') {
+      const waveAlpha = Math.max(0.15, 1 - pushProgress * 0.85) * alpha;
+      const reach = 26 + pushProgress * 36;
+      g.fillStyle(THEME_COLORS.pushWave, waveAlpha * 0.45);
+      g.fillRoundedRect(rx + 14, laneY - 36, reach - 8, 44, 14);
+      g.lineStyle(5, 0xe0f2fe, waveAlpha);
+      g.beginPath();
+      g.arc(rx + 18, laneY - 14, reach, -0.7, 0.7, false);
+      g.strokePath();
+    }
   }
 
   private drawEffects(): void {
     const g = this.fxGraphics;
     g.clear();
-    for (let i = 0; i < this.particles.length; i += 1) {
-      const pt = this.particles[i];
+    for (let i = 0; i < this.activeParticleCount; i += 1) {
+      const pt = this.particlePool[i];
       const alpha = Math.max(0, pt.life / pt.maxLife);
       g.fillStyle(pt.color, alpha);
       g.fillCircle(pt.x, pt.y, pt.size * (0.5 + 0.5 * alpha));
