@@ -14,14 +14,13 @@ const SFX_PRESETS = {
   countdownTick: { startFreq: 440, endFreq: 440, durationSec: 0.12, type: 'triangle', volume: 0.16 },
   raceStart: { startFreq: 660, endFreq: 880, durationSec: 0.24, type: 'square', volume: 0.13 },
   laneChange: { startFreq: 280, endFreq: 420, durationSec: 0.06, type: 'sine', volume: 0.1 },
-  push: { startFreq: 320, endFreq: 620, durationSec: 0.11, type: 'triangle', volume: 0.13 },
-  boost: { startFreq: 480, endFreq: 1080, durationSec: 0.22, type: 'sawtooth', volume: 0.1 },
-  obstacleHit: { startFreq: 170, endFreq: 62, durationSec: 0.2, type: 'sawtooth', volume: 0.18 },
+  push: { startFreq: 320, endFreq: 640, durationSec: 0.12, type: 'triangle', volume: 0.14 },
+  signApproach: { startFreq: 520, endFreq: 680, durationSec: 0.09, type: 'sine', volume: 0.07 },
+  hazardClear: { startFreq: 540, endFreq: 880, durationSec: 0.14, type: 'triangle', volume: 0.13 },
 } as const satisfies Record<string, ToneSpec>;
 
 /**
  * 外部アセット不要の軽量 Web Audio 効果音シンセ。
- * iOS Safari の suspended / interrupted / closed 状態から安全に復帰できるように管理する。
  */
 export class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -79,14 +78,14 @@ export class SoundEngine {
       case 'raceStart':
       case 'laneChange':
       case 'push':
-      case 'boost':
-      case 'obstacleHit':
+      case 'signApproach':
+      case 'hazardClear':
         this.playTone(SFX_PRESETS[event.type]);
         break;
       case 'speedChange': {
-        const base = 240 + event.level * 70;
+        const base = 200 + event.level * 75;
         this.playTone({
-          startFreq: event.direction === 'up' ? base - 50 : base + 50,
+          startFreq: event.direction === 'up' ? base - 45 : base + 45,
           endFreq: base,
           durationSec: 0.08,
           type: 'sine',
@@ -94,17 +93,15 @@ export class SoundEngine {
         });
         break;
       }
-      case 'obstacleClear': {
-        const boost = Math.min(event.combo, 8) * 35;
-        this.playTone({
-          startFreq: 520 + boost,
-          endFreq: 780 + boost,
-          durationSec: 0.11,
-          type: 'sine',
-          volume: 0.12,
-        });
+      case 'patrolChase':
+        this.playSiren([760, 560, 760, 560], 0.13);
         break;
-      }
+      case 'ambulanceIncoming':
+        this.playSiren([960, 770, 960, 770], 0.16);
+        break;
+      case 'gameOver':
+        this.playGameOverTone();
+        break;
       case 'finish':
         this.playFinishFanfare(event.isNewRecord);
         break;
@@ -132,6 +129,56 @@ export class SoundEngine {
     };
     osc.start(now);
     osc.stop(now + spec.durationSec + 0.02);
+  }
+
+  private playSiren(freqs: readonly number[], stepSec: number): void {
+    const ctx = this.ctx;
+    const master = this.masterGain;
+    if (!ctx || !master || ctx.state !== 'running') return;
+
+    freqs.forEach((freq, idx) => {
+      const start = ctx.currentTime + idx * stepSec;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.09, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + stepSec * 0.95);
+      osc.connect(gain);
+      gain.connect(master);
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+      };
+      osc.start(start);
+      osc.stop(start + stepSec);
+    });
+  }
+
+  private playGameOverTone(): void {
+    const ctx = this.ctx;
+    const master = this.masterGain;
+    if (!ctx || !master || ctx.state !== 'running') return;
+
+    const notes = [330, 260, 175];
+    notes.forEach((freq, idx) => {
+      const start = ctx.currentTime + idx * 0.11;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, start);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(40, freq * 0.72), start + 0.18);
+      gain.gain.setValueAtTime(0.14, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.2);
+      osc.connect(gain);
+      gain.connect(master);
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+      };
+      osc.start(start);
+      osc.stop(start + 0.22);
+    });
   }
 
   private playFinishFanfare(isNewRecord: boolean): void {

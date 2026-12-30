@@ -1,12 +1,13 @@
-export type GamePhase = 'title' | 'countdown' | 'racing' | 'finish';
+export type GamePhase = 'title' | 'countdown' | 'racing' | 'gameover' | 'finish';
 
 export type LaneIndex = 0 | 1 | 2;
 
-export type SpeedLevel = 1 | 2 | 3 | 4 | 5;
+/** 0 = 一時停止用の完全停止(0)、1〜5 = 5段階の走行速度 */
+export type SpeedLevel = 0 | 1 | 2 | 3 | 4 | 5;
 
 export type VehicleId = 'sedan' | 'keitruck' | 'drilltank';
 
-export type ObstacleKind = 'barrier' | 'wall' | 'boost';
+export type HazardKind = 'rockfall' | 'ghost' | 'pitfall' | 'stop' | 'ambulance';
 
 export type PlayerAction = 'run' | 'push' | 'recover';
 
@@ -19,31 +20,60 @@ export interface VehicleSpec {
   readonly summary: string;
   readonly speedLevels: Readonly<Record<SpeedLevel, number>>;
   readonly accel: number;
+  readonly brakeDecel: number;
   readonly laneLerpRate: number;
 }
 
-/**
- * 不変の障害物定義データ（JSONシリアライズ可能）。
- */
-export interface ObstacleDefinition {
-  readonly id: number;
-  readonly kind: ObstacleKind;
-  readonly lane: LaneIndex;
-  /** コース開始地点からの距離 (px相当のワールド単位) */
+export interface PitfallSpot {
   readonly dist: number;
-  /** 衝突幅 (距離単位) */
-  readonly width: number;
+  readonly lane: LaneIndex;
 }
 
 /**
- * コース全体の定義データ（外部JSON化・リプレイ紐付けに対応）。
+ * 不変の障害物イベント定義（ゴールまでに5個生成）。
  */
+export interface HazardDefinition {
+  readonly id: number;
+  readonly kind: HazardKind;
+  /** コース脇の標識の設置距離 */
+  readonly signDist: number;
+  /** 障害物の発生基準距離 */
+  readonly dist: number;
+  /** 落石: 塞がる2レーン */
+  readonly rockLanes?: readonly [LaneIndex, LaneIndex];
+  /** 落とし穴: 連続5箇所の座標・レーン */
+  readonly pitfalls?: readonly PitfallSpot[];
+  /** 救急車: 後方から進入するレーン */
+  readonly ambulanceLane?: LaneIndex;
+}
+
 export interface CourseDefinition {
   readonly id: string;
   readonly seed: number;
   readonly lengthMeters: number;
   readonly lengthPixels: number;
-  readonly obstacles: readonly ObstacleDefinition[];
+  readonly hazards: readonly HazardDefinition[];
+}
+
+export interface HazardRuntime {
+  readonly def: HazardDefinition;
+  cleared: boolean;
+  /** おばけ: 現在位置・追従レーン・撃退演出 */
+  ghostLane: number;
+  ghostFleeing: boolean;
+  ghostFleeTimer: number;
+  /** 落石: 落下進捗 0(上空)〜1(着地) */
+  rockDropProgress: number;
+  rockLanded: boolean;
+  /** 一時停止: 停止完了フラグ & 違反時のパトカー追跡 */
+  stopSatisfied: boolean;
+  patrolActive: boolean;
+  patrolDist: number;
+  patrolLane: number;
+  /** 救急車: 出現フラグ・現在位置・速度 */
+  ambulanceActive: boolean;
+  ambulanceDist: number;
+  ambulanceSpeed: number;
 }
 
 export interface PlayerState {
@@ -58,16 +88,14 @@ export interface PlayerState {
   actionTimer: number;
   /** 0〜1 の PUSH 演出進行度 */
   pushProgress: number;
-  stunTimer: number;
-  invulnTimer: number;
-  boostTimer: number;
   bufferedPush: boolean;
   bufferTimer: number;
-  combo: number;
-  maxCombo: number;
-  hits: number;
+  /** パトカーに追われている間は操作不可 */
+  caughtLocked: boolean;
+  clearedCount: number;
   finished: boolean;
   finishTime: number | null;
+  gameOverReason: string | null;
 }
 
 export type RaceEvent =
@@ -76,16 +104,11 @@ export type RaceEvent =
   | { type: 'laneChange'; lane: LaneIndex }
   | { type: 'speedChange'; level: SpeedLevel; direction: 'up' | 'down' }
   | { type: 'push' }
-  | { type: 'obstacleHit'; obstacleId: number; kind: ObstacleKind; lane: LaneIndex; dist: number }
-  | {
-      type: 'obstacleClear';
-      obstacleId: number;
-      kind: ObstacleKind;
-      lane: LaneIndex;
-      dist: number;
-      combo: number;
-    }
-  | { type: 'boost'; obstacleId: number; lane: LaneIndex; dist: number }
+  | { type: 'signApproach'; kind: HazardKind }
+  | { type: 'hazardClear'; kind: HazardKind; label: string }
+  | { type: 'patrolChase' }
+  | { type: 'ambulanceIncoming'; lane: LaneIndex }
+  | { type: 'gameOver'; kind: HazardKind; reason: string }
   | { type: 'finish'; timeSec: number; isNewRecord: boolean; bestTimeSec: number };
 
 export interface HudSnapshot {
@@ -98,10 +121,10 @@ export interface HudSnapshot {
   distanceMeters: number;
   courseMeters: number;
   playerRatio: number;
-  combo: number;
-  maxCombo: number;
-  hits: number;
-  boosted: boolean;
+  clearedCount: number;
+  totalHazards: number;
+  activeWarningKind: HazardKind | null;
+  gameOverReason: string | null;
   bestTimeSec: number | null;
   isNewRecord: boolean;
 }

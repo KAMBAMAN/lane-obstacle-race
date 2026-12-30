@@ -5,6 +5,7 @@ import {
   FASTEST_VEHICLE_TOP_SPEED,
   GAME_HEIGHT,
   GAME_WIDTH,
+  HAZARD_HINTS,
   isVehicleId,
   MAX_SPEED_LEVEL,
   MIN_SPEED_LEVEL,
@@ -23,7 +24,7 @@ import {
   saveMuted,
   saveSelectedVehicle,
 } from './game/storage';
-import type { HudSnapshot, RaceEvent, VehicleId } from './game/types';
+import type { HazardKind, HudSnapshot, RaceEvent, VehicleId } from './game/types';
 
 function formatTime(sec: number): string {
   return sec.toFixed(2).padStart(5, '0');
@@ -47,8 +48,9 @@ const hudSpeedEl = getEl<HTMLSpanElement>('hud-speed-value');
 const hudSpeedBarsEl = getEl<HTMLDivElement>('hud-speed-bars');
 const speedBarEls = Array.from(hudSpeedBarsEl.querySelectorAll<HTMLSpanElement>('.speed-bar'));
 const hudDistEl = getEl<HTMLSpanElement>('hud-dist-value');
-const hudComboEl = getEl<HTMLSpanElement>('hud-combo-value');
+const hudClearedEl = getEl<HTMLSpanElement>('hud-cleared-value');
 const hudTimeEl = getEl<HTMLSpanElement>('hud-time-value');
+const hudWarningEl = getEl<HTMLDivElement>('hud-warning');
 const progressTrackEl = getEl<HTMLDivElement>('hud-progress-track');
 const progPlayerEl = getEl<HTMLDivElement>('prog-player');
 
@@ -60,10 +62,12 @@ const vehicleSummaryEl = getEl<HTMLParagraphElement>('vehicle-summary');
 
 const titleBestEl = getEl<HTMLElement>('title-best-value');
 const resultVehicleEl = getEl<HTMLParagraphElement>('result-vehicle');
+const resultTitleEl = getEl<HTMLHeadingElement>('result-title');
+const resultReasonEl = getEl<HTMLParagraphElement>('result-reason');
 const resultTimeEl = getEl<HTMLSpanElement>('result-time');
 const resultBestEl = getEl<HTMLSpanElement>('result-best');
-const resultComboEl = getEl<HTMLSpanElement>('result-combo');
-const resultHitsEl = getEl<HTMLSpanElement>('result-hits');
+const resultDistEl = getEl<HTMLSpanElement>('result-dist');
+const resultClearedEl = getEl<HTMLSpanElement>('result-cleared');
 const resultRecordBadgeEl = getEl<HTMLParagraphElement>('result-record-badge');
 
 const btnMute = getEl<HTMLButtonElement>('btn-mute');
@@ -88,14 +92,14 @@ let lastPhase: HudSnapshot['phase'] | null = null;
 let lastShowBanner = false;
 let lastCountdownText = '';
 let lastSpeedLevel = -1;
-let lastBoosted = false;
 let lastDistText = '';
+let lastClearedText = '';
 let lastTimeText = '';
-let lastComboText = '';
+let lastWarningKind: HazardKind | null = null;
 let lastCourseMeters = -1;
 let lastProgressNow = -1;
 let lastDotPx = '';
-let finishedAtMs = 0;
+let endedAtMs = 0;
 let rotateDismissed = false;
 let rotateVisible = false;
 let cachedTrackWidth = 0;
@@ -120,7 +124,7 @@ function focusPrimaryButtonForPhase(): void {
   if (rotateVisible) return;
   if (sim.phase === 'title') {
     btnStart.focus({ preventScroll: true });
-  } else if (sim.phase === 'finish') {
+  } else if (sim.phase === 'finish' || sim.phase === 'gameover') {
     btnRetry.focus({ preventScroll: true });
   }
 }
@@ -130,7 +134,7 @@ function initVehicleCards(): void {
     const id = card.dataset.vehicle;
     if (!id || !isVehicleId(id)) continue;
     const spec = VEHICLE_SPECS[id];
-    const minSpd = spec.speedLevels[MIN_SPEED_LEVEL];
+    const minSpd = spec.speedLevels[1];
     const maxSpd = spec.speedLevels[MAX_SPEED_LEVEL];
     const leftPct = (minSpd / FASTEST_VEHICLE_TOP_SPEED) * 100;
     const widthPct = Math.max(8, ((maxSpd - minSpd) / FASTEST_VEHICLE_TOP_SPEED) * 100);
@@ -208,8 +212,9 @@ function renderHud(snap: HudSnapshot): void {
       inputController.resetState();
     }
 
+    const isEndScreen = snap.phase === 'finish' || snap.phase === 'gameover';
     overlayTitleEl.classList.toggle('hidden', snap.phase !== 'title');
-    overlayFinishEl.classList.toggle('hidden', snap.phase !== 'finish');
+    overlayFinishEl.classList.toggle('hidden', !isEndScreen);
     hudEl.classList.toggle('hidden', snap.phase === 'title');
     touchControlsEl.classList.toggle('hidden', snap.phase !== 'racing' && snap.phase !== 'countdown');
 
@@ -217,6 +222,8 @@ function renderHud(snap: HudSnapshot): void {
     btnUp.classList.toggle('countdown-locked', countdownLocked);
     btnDown.classList.toggle('countdown-locked', countdownLocked);
     btnPush.classList.toggle('countdown-locked', countdownLocked);
+    // カウントダウン中と走行中で下限ボタン状態を再計算させる
+    lastSpeedLevel = -1;
 
     if (snap.phase === 'title') {
       refreshVehiclePicker(snap.vehicleId);
@@ -224,14 +231,26 @@ function renderHud(snap: HudSnapshot): void {
       focusPrimaryButtonForPhase();
     }
 
-    if (snap.phase === 'finish') {
-      finishedAtMs = performance.now();
-      resultVehicleEl.textContent = `GOAL! — ${VEHICLE_SPECS[snap.vehicleId].name}`;
+    if (isEndScreen) {
+      endedAtMs = performance.now();
+      const isGameOver = snap.phase === 'gameover';
+      const vehicleName = VEHICLE_SPECS[snap.vehicleId].name;
+      resultVehicleEl.textContent = `${isGameOver ? 'FAILED' : 'GOAL!'} — ${vehicleName}`;
+      resultTitleEl.textContent = isGameOver ? 'GAME OVER' : 'COURSE CLEAR!';
+      resultTitleEl.classList.toggle('gameover', isGameOver);
+      if (isGameOver && snap.gameOverReason) {
+        resultReasonEl.textContent = snap.gameOverReason;
+        resultReasonEl.classList.remove('hidden');
+        overlayFinishEl.setAttribute('aria-describedby', 'result-reason');
+      } else {
+        resultReasonEl.classList.add('hidden');
+        overlayFinishEl.removeAttribute('aria-describedby');
+      }
       resultTimeEl.textContent = `${formatTime(snap.elapsedSec)}s`;
       resultBestEl.textContent = snap.bestTimeSec !== null ? `${formatTime(snap.bestTimeSec)}s` : '--.--s';
-      resultComboEl.textContent = String(snap.maxCombo);
-      resultHitsEl.textContent = String(snap.hits);
-      resultRecordBadgeEl.classList.toggle('hidden', !snap.isNewRecord);
+      resultDistEl.textContent = `${snap.distanceMeters} / ${snap.courseMeters}m`;
+      resultClearedEl.textContent = `${snap.clearedCount} / ${snap.totalHazards}`;
+      resultRecordBadgeEl.classList.toggle('hidden', isGameOver || !snap.isNewRecord);
       focusPrimaryButtonForPhase();
     }
 
@@ -240,7 +259,6 @@ function renderHud(snap: HudSnapshot): void {
     }
   }
 
-  // カウントダウン＋GO!バナー（差分更新）
   const showBanner = snap.phase === 'countdown' || snap.showGoBanner;
   if (showBanner !== lastShowBanner) {
     lastShowBanner = showBanner;
@@ -260,22 +278,34 @@ function renderHud(snap: HudSnapshot): void {
 
   if (snap.speedLevel !== lastSpeedLevel) {
     lastSpeedLevel = snap.speedLevel;
-    hudSpeedEl.textContent = `LV ${snap.speedLevel}/${MAX_SPEED_LEVEL}`;
-    hudSpeedPillEl.setAttribute('aria-label', `速度レベル ${snap.speedLevel} / ${MAX_SPEED_LEVEL}`);
+    const isStopped = snap.speedLevel === 0;
+    hudSpeedEl.textContent = isStopped ? 'STOP' : `LV ${snap.speedLevel}/${MAX_SPEED_LEVEL}`;
+    hudSpeedPillEl.classList.toggle('stopped', isStopped);
+    hudSpeedPillEl.setAttribute(
+      'aria-label',
+      isStopped ? '停止（速度 0）' : `速度レベル ${snap.speedLevel} / ${MAX_SPEED_LEVEL}`
+    );
     for (let i = 0; i < speedBarEls.length; i += 1) {
       speedBarEls[i].classList.toggle('active', i < snap.speedLevel);
     }
+    const minLevel = snap.phase === 'countdown' ? 1 : MIN_SPEED_LEVEL;
     const atMax = snap.speedLevel >= MAX_SPEED_LEVEL;
-    const atMin = snap.speedLevel <= MIN_SPEED_LEVEL;
+    const atMin = snap.speedLevel <= minLevel;
     btnSpeedUp.classList.toggle('at-limit', atMax);
     btnSpeedUp.setAttribute('aria-disabled', atMax ? 'true' : 'false');
     btnSpeedDown.classList.toggle('at-limit', atMin);
     btnSpeedDown.setAttribute('aria-disabled', atMin ? 'true' : 'false');
   }
 
-  if (snap.boosted !== lastBoosted) {
-    lastBoosted = snap.boosted;
-    hudSpeedPillEl.classList.toggle('boosted', snap.boosted);
+  if (snap.activeWarningKind !== lastWarningKind) {
+    lastWarningKind = snap.activeWarningKind;
+    if (snap.activeWarningKind) {
+      hudWarningEl.textContent = HAZARD_HINTS[snap.activeWarningKind];
+      hudWarningEl.className = `hud-warning kind-${snap.activeWarningKind}`;
+    } else {
+      hudWarningEl.className = 'hud-warning hidden';
+      hudWarningEl.textContent = '';
+    }
   }
 
   const distText = `${snap.distanceMeters} / ${snap.courseMeters}m`;
@@ -284,21 +314,16 @@ function renderHud(snap: HudSnapshot): void {
     hudDistEl.textContent = distText;
   }
 
+  const clearedText = `${snap.clearedCount} / ${snap.totalHazards} CLEAR`;
+  if (clearedText !== lastClearedText) {
+    lastClearedText = clearedText;
+    hudClearedEl.textContent = clearedText;
+  }
+
   const timeText = formatTime(snap.elapsedSec);
   if (timeText !== lastTimeText) {
     lastTimeText = timeText;
     hudTimeEl.textContent = timeText;
-  }
-
-  const comboText = snap.combo >= 2 ? `${snap.combo} COMBO` : '';
-  if (comboText !== lastComboText) {
-    lastComboText = comboText;
-    if (comboText) {
-      hudComboEl.textContent = comboText;
-      hudComboEl.classList.remove('hidden');
-    } else {
-      hudComboEl.classList.add('hidden');
-    }
   }
 
   if (snap.courseMeters !== lastCourseMeters) {
@@ -352,7 +377,7 @@ const inputController = new InputController({
   },
   getPhase: () => sim.phase,
   isModalBlocking: () => rotateVisible,
-  canRetryShortcut: () => performance.now() - finishedAtMs >= RETRY_SHORTCUT_GUARD_SEC * 1000,
+  canRetryShortcut: () => performance.now() - endedAtMs >= RETRY_SHORTCUT_GUARD_SEC * 1000,
   onCommand: (cmd) => sim.handleInput(cmd),
   onTitleVehicleStep: (delta, followFocus) => {
     const curIdx = VEHICLE_ORDER.indexOf(sim.selectedVehicleId);
@@ -364,7 +389,6 @@ const inputController = new InputController({
   onFirstGesture: () => soundEngine.unlock(),
 });
 
-// 機体選択カードのクリック対応
 for (const card of vehicleCardEls) {
   card.addEventListener('click', () => {
     const id = card.dataset.vehicle;

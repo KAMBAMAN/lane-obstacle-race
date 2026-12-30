@@ -35,14 +35,14 @@
               role="progressbar"
               aria-label="レース進捗"
               aria-valuemin="0"
-              aria-valuemax="1500"
+              aria-valuemax="1200"
               aria-valuenow="0"
             >
               <div id="prog-player" class="prog-dot" title="YOU"></div>
             </div>
             <div class="hud-progress-meta">
-              <span id="hud-dist-value">0 / 1500m</span>
-              <span id="hud-combo-value" class="combo hidden">0 COMBO</span>
+              <span id="hud-dist-value">0 / 1200m</span>
+              <span id="hud-cleared-value" class="cleared-meta">0 / 5 CLEAR</span>
             </div>
           </div>
 
@@ -62,6 +62,7 @@
             </button>
           </div>
         </div>
+        <div id="hud-warning" class="hud-warning hidden" role="status" aria-live="polite"></div>
       </div>
 
       <!-- タッチ＆マウス両対応ボタン（横持ち左右親指配置） -->
@@ -133,7 +134,7 @@
             class="ctrl-btn ctrl-push"
             type="button"
             tabindex="-1"
-            aria-label="PUSH（障害物を突破）"
+            aria-label="PUSH（おばけを撃退）"
           >
             <svg class="ctrl-svg ctrl-svg-lg" viewBox="0 0 24 24" aria-hidden="true">
               <path
@@ -251,10 +252,10 @@
           </div>
           <p id="vehicle-summary" class="vehicle-summary" aria-live="polite"></p>
 
-          <div class="mini-legend" aria-label="コースギミック説明">
-            <span><i class="dot barrier" aria-hidden="true"></i>障害物: PUSH突破</span>
-            <span><i class="dot wall" aria-hidden="true"></i>壁: 上下回避</span>
-            <span><i class="dot boost" aria-hidden="true"></i>加速帯: ブースト</span>
+          <div class="mini-legend" aria-label="障害物ガイド">
+            <span><i class="dot rockfall" aria-hidden="true"></i>落石/穴/救急車: 車線回避</span>
+            <span><i class="dot ghost" aria-hidden="true"></i>おばけ: PUSHで撃退</span>
+            <span><i class="dot stop" aria-hidden="true"></i>一時停止: 速度0で停止</span>
           </div>
 
           <p class="hint">
@@ -283,6 +284,7 @@
         <div class="panel">
           <p id="result-vehicle" class="eyebrow">GOAL! — レッドセダン</p>
           <h2 id="result-title" class="result-title">COURSE CLEAR!</h2>
+          <p id="result-reason" class="result-reason hidden"></p>
           <div class="result-grid">
             <div class="result-cell">
               <span class="label">TIME</span>
@@ -293,12 +295,12 @@
               <span id="result-best" class="value">--.--s</span>
             </div>
             <div class="result-cell">
-              <span class="label">MAX COMBO</span>
-              <span id="result-combo" class="value">0</span>
+              <span class="label">DISTANCE</span>
+              <span id="result-dist" class="value">0 / 1200m</span>
             </div>
             <div class="result-cell">
-              <span class="label">HITS</span>
-              <span id="result-hits" class="value">0</span>
+              <span class="label">CLEARED</span>
+              <span id="result-cleared" class="value">0 / 5</span>
             </div>
           </div>
           <p id="result-record-badge" class="record-badge hidden">NEW RECORD!</p>

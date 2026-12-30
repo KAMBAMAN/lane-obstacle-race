@@ -188,9 +188,9 @@ export class InputController {
         return;
       }
 
-      if (phase === 'finish') {
+      if (phase === 'finish' || phase === 'gameover') {
         if (!this.opts.canRetryShortcut()) {
-          // ゴール直後の長押しリピート・残入力による誤クリックを確実に抑止
+          // ゴール/ゲームオーバー直後の長押しリピート・残入力による誤クリックを確実に抑止
           if (ev.code === 'Enter' || ev.code === 'Space' || ev.code === 'KeyR') {
             ev.preventDefault();
           }
