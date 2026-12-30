@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <title>LANE RUSH - 3レーン障害物レース</title>
+  </head>
+  <body>
+    <div id="app">
+      <div id="game-root" aria-label="ゲーム画面"></div>
+
+      <!-- プレイ中HUD -->
+      <div id="hud" class="hud hidden" aria-live="off">
+        <div class="hud-top">
+          <div class="hud-pill hud-rank">
+            <span class="label">RANK</span>
+            <span id="hud-rank-value" class="value">1st</span>
+          </div>
+
+          <div class="hud-progress-wrap">
+            <div
+              id="hud-progress-track"
+              class="hud-progress-track"
+              role="progressbar"
+              aria-label="レース進捗"
+              aria-valuemin="0"
+              aria-valuemax="1500"
+              aria-valuenow="0"
+            >
+              <div id="prog-player" class="prog-dot player" title="YOU"></div>
+            </div>
+            <div class="hud-progress-meta">
+              <span id="hud-dist-value">0 / 1500m</span>
+              <span id="hud-combo-value" class="combo hidden">0 COMBO</span>
+            </div>
+          </div>
+
+          <div class="hud-right-group">
+            <div class="hud-pill hud-time">
+              <span class="label">TIME</span>
+              <span id="hud-time-value" class="value">00.00</span>
+            </div>
+            <button
+              id="btn-mute"
+              class="icon-btn"
+              type="button"
+              aria-label="サウンド切替"
+              aria-pressed="false"
+            >
+              <span id="btn-mute-icon" aria-hidden="true">🔊</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- タッチ＆マウス両対応ボタン（横持ち左右親指配置） -->
+      <div id="touch-controls" class="touch-controls hidden">
+        <div class="ctrl-group ctrl-left">
+          <button id="btn-up" class="ctrl-btn ctrl-lane" type="button" aria-label="上のレーンへ移動">
+            <svg class="ctrl-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 5l8 12H4z" fill="currentColor" />
+            </svg>
+            <span class="ctrl-sub">UP</span>
+          </button>
+          <button id="btn-down" class="ctrl-btn ctrl-lane" type="button" aria-label="下のレーンへ移動">
+            <svg class="ctrl-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 19L4 7h16z" fill="currentColor" />
+            </svg>
+            <span class="ctrl-sub">DOWN</span>
+          </button>
+        </div>
+
+        <div class="ctrl-group ctrl-right">
+          <button id="btn-slide" class="ctrl-btn ctrl-slide" type="button" aria-label="スライド">
+            <svg class="ctrl-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M5 7h8v6h4l-6 7-6-7h4V9H5z"
+                fill="currentColor"
+              />
+            </svg>
+            <span class="ctrl-sub">SLIDE</span>
+          </button>
+          <button id="btn-jump" class="ctrl-btn ctrl-jump" type="button" aria-label="ジャンプ">
+            <svg class="ctrl-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M12 4l6 7h-4v6H6v-2h6v-4H6z"
+                fill="currentColor"
+              />
+            </svg>
+            <span class="ctrl-sub">JUMP</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- タイトル画面 -->
+      <div
+        id="overlay-title"
+        class="overlay"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="title-heading"
+      >
+        <div class="panel">
+          <p class="eyebrow">3-LANE OBSTACLE RUNNER</p>
+          <h1 id="title-heading" class="title">LANE RUSH</h1>
+          <div class="legend">
+            <div class="legend-item">
+              <span class="badge hurdle">ハードル</span>
+              <span>JUMPで越える</span>
+            </div>
+            <div class="legend-item">
+              <span class="badge overhead">頭上バー</span>
+              <span>SLIDEでくぐる</span>
+            </div>
+            <div class="legend-item">
+              <span class="badge wall">バリケード</span>
+              <span>上下で回避</span>
+            </div>
+            <div class="legend-item">
+              <span class="badge boost">加速帯</span>
+              <span>スピードUP</span>
+            </div>
+          </div>
+          <p class="hint">
+            PC: ↑/↓ (W/S) レーン移動 ・ Space/→/J ジャンプ ・ Shift/Z/X/K スライド
+          </p>
+          <div class="best-line">
+            ベストタイム: <strong id="title-best-value">--.--</strong>
+          </div>
+          <button id="btn-start" class="primary-btn" type="button">スタート</button>
+        </div>
+      </div>
+
+      <!-- カウントダウン表示 -->
+      <div id="countdown" class="countdown hidden" aria-live="polite">
+        <span id="countdown-text">3</span>
+      </div>
+
+      <!-- リザルト画面 -->
+      <div
+        id="overlay-finish"
+        class="overlay hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="result-rank"
+      >
+        <div class="panel">
+          <p class="eyebrow">GOAL!</p>
+          <h2 id="result-rank" class="result-rank">1st PLACE</h2>
+          <div class="result-grid">
+            <div class="result-cell">
+              <span class="label">TIME</span>
+              <span id="result-time" class="value">00.00s</span>
+            </div>
+            <div class="result-cell">
+              <span class="label">BEST</span>
+              <span id="result-best" class="value">--.--s</span>
+            </div>
+            <div class="result-cell">
+              <span class="label">MAX COMBO</span>
+              <span id="result-combo" class="value">0</span>
+            </div>
+            <div class="result-cell">
+              <span class="label">HITS</span>
+              <span id="result-hits" class="value">0</span>
+            </div>
+          </div>
+          <p id="result-record-badge" class="record-badge hidden">NEW RECORD!</p>
+          <div class="result-actions">
+            <button id="btn-retry" class="primary-btn" type="button">もう一回</button>
+            <button id="btn-back-title" class="secondary-btn" type="button">タイトル</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- スマホ縦持ち推奨オーバーレイ -->
+      <div
+        id="rotate-hint"
+        class="rotate-hint hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="rotate-heading"
+      >
+        <div class="rotate-card">
+          <div class="rotate-icon" aria-hidden="true">📱↻</div>
+          <p id="rotate-heading">横画面（ランドスケープ）でのプレイがおすすめです</p>
+          <button id="btn-dismiss-rotate" class="secondary-btn" type="button">このまま続ける</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
